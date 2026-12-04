@@ -1,8 +1,9 @@
 {
-  "version": "0.1.17",
-  "build": 18,
+  "version": "0.1.18",
+  "build": 19,
   "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.10/app-release.apk",
   "changelog": [
+    "Home feed now runs the module WebView on device (fixed blank Home).",
     "Renamed the app to Synthra.",
     "First-run download location chooser (Downloads folder or app storage).",
     "Home feed no longer blanks when one module fails.",

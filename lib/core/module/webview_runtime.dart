@@ -162,13 +162,15 @@ class ModuleWebViewRuntime implements ModuleRuntime {
   @override
   Future<List<HomeSection>> homeSections({int page = 1}) async {
     final result = <HomeSection>[];
+    Object? lastError;
 
     final homeFn = await _firstHomeFunction();
     if (homeFn != null) {
       try {
         final raw = await _decode(await _invoke(homeFn, const []));
         _parseHomePayload(raw, result);
-      } on Object {
+      } on Object catch (e) {
+        lastError = e;
         // Fall through to feed fallback below.
       }
     }
@@ -185,7 +187,8 @@ class ModuleWebViewRuntime implements ModuleRuntime {
             ));
             break;
           }
-        } on Object {
+        } on Object catch (e) {
+          lastError = e;
           // Try the next feed id.
         }
       }
@@ -200,9 +203,13 @@ class ModuleWebViewRuntime implements ModuleRuntime {
             items: flat.map(contentFromMedia).toList(growable: false),
           ));
         }
-      } on Object {
+      } on Object catch (e) {
+        lastError = e;
         // Leave the home empty; the UI will show a helpful empty state.
       }
+    }
+    if (result.isEmpty && lastError != null) {
+      throw lastError!;
     }
     return result;
   }

@@ -172,11 +172,14 @@ class _WebViewHost extends StatelessWidget {
       controller = runtime.engine?.controller;
     }
     if (controller == null) return const SizedBox.shrink();
-    return Offstage(
-      offstage: true,
+    // Keep the WebView in the tree (and on-screen enough to run) without
+    // painting it: an Offstage WebView never executes its JavaScript on
+    // Android, which left the home feed empty.
+    return Opacity(
+      opacity: 0,
       child: SizedBox(
-        width: 10,
-        height: 10,
+        width: 1,
+        height: 1,
         child: WebViewWidget(controller: controller),
       ),
     );
