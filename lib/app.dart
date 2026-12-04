@@ -11,7 +11,7 @@ import 'ui/shell.dart';
 class SynthraApp extends StatelessWidget {
   const SynthraApp({super.key});
 
-  static const Color _violet = Color(0xFF7C6CF0);
+  static const Color _violet = Color(0xFF2979FF);
   static const Color _teal = Color(0xFF39D2A4);
   static const Color _surface = Color(0xFF12131A);
 

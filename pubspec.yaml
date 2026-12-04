@@ -1,7 +1,7 @@
 name: synthra_player
 description: Module-driven media player for the Synthetiq module catalogue.
 publish_to: 'none'
-version: 0.1.11+12
+version: 0.1.12+13
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
@@ -12,6 +12,7 @@ dependencies:
 
   # state
   provider: ^6.1.2
+  shared_preferences: ^2.3.2
 
   # networking / files
   dio: ^5.7.0

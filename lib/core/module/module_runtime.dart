@@ -1,5 +1,6 @@
 import '../db/app_database.dart';
 import '../models.dart';
+import '../plugin/plugin.dart';
 
 /// What the UI needs from a module, independent of how that module runs.
 ///
@@ -12,6 +13,19 @@ abstract class ModuleRuntime {
   Future<void> dispose();
 
   Future<List<MediaItem>> home({int page = 1});
+
+  /// Section-aware variant of [home]. Default implementation wraps the flat
+  /// list into a single section so older runtimes keep working.
+  Future<List<HomeSection>> homeSections({int page = 1}) async {
+    final items = await home(page: page);
+    return <HomeSection>[
+      HomeSection(
+        title: 'Home',
+        items: items.map(contentFromMedia).toList(growable: false),
+      ),
+    ];
+  }
+
   Future<List<MediaItem>> search(String query, {int page = 1});
   Future<MediaDetail> detail(MediaItem item);
   Future<List<StreamSource>> sources(MediaItem item, {Episode? episode});

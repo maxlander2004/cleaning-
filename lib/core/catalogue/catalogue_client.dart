@@ -198,10 +198,55 @@ class CatalogueClient {
   /// Streams a published package to [target] without loading it all into
   /// memory.
   Future<File> fetchPackageToFile(String url, File target) async {
-    final response = await _dio.get<ResponseBody>(
-      url,
-      options: Options(responseType: ResponseType.stream),
-    );
+    // GitHub release assets are served from a short-lived signed URL that is
+    // handed out via a 302 redirect. dio must follow it and keep the headers
+    // that GitHub's edge expects (a real User-Agent and Accept); without them
+    // the asset host answers 403. Retry once on a 403 in case the signed URL
+    // expired between the catalogue load and the download.
+    late Response<ResponseBody> response;
+    try {
+      response = await _dio.get<ResponseBody>(
+        url,
+        options: Options(
+          responseType: ResponseType.stream,
+          followRedirects: true,
+          maxRedirects: 5,
+          headers: const {
+            'User-Agent': 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 '
+                '(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+            'Accept': '*/*',
+            'Accept-Encoding': 'identity',
+          },
+          validateStatus: (status) => status != null && status < 500,
+        ),
+      );
+    } on DioException catch (error) {
+      if (error.response?.statusCode == 403) {
+        // Retry once; the signed URL may have rotated.
+        response = await _dio.get<ResponseBody>(
+          url,
+          options: Options(
+            responseType: ResponseType.stream,
+            followRedirects: true,
+            maxRedirects: 5,
+            headers: const {
+              'User-Agent': 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 '
+                  '(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+              'Accept': '*/*',
+              'Accept-Encoding': 'identity',
+            },
+          ),
+        );
+      } else {
+        rethrow;
+      }
+    }
+    if (response.statusCode != null &&
+        (response.statusCode! < 200 || response.statusCode! >= 300)) {
+      throw CatalogueException(
+        'Download failed for $url (HTTP ${response.statusCode}).',
+      );
+    }
     final body = response.data;
     if (body == null) throw CatalogueException('Empty response for $url');
     final sink = target.openWrite();

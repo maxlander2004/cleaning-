@@ -6,7 +6,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import '../core/app_state.dart';
 import '../core/module/webview_runtime.dart';
 import '../core/update/update_checker.dart';
-import 'browse_screen.dart';
+import 'search_screen.dart';
 import 'downloads_screen.dart';
 import 'home_screen.dart';
 import 'library_screen.dart';
@@ -110,8 +110,8 @@ class _ShellState extends State<Shell> {
           IndexedStack(
             index: _index,
             children: const [
-              HomeScreen(),
-              BrowseScreen(),
+              HomeScreen(isActive: _index == 0),
+              SearchScreen(),
               LibraryScreen(),
               DownloadsScreen(),
               SettingsScreen(),
@@ -123,6 +123,7 @@ class _ShellState extends State<Shell> {
         ],
       ),
       bottomNavigationBar: NavigationBar(
+        indicatorColor: const Color(0xFF2979FF),
         selectedIndex: _index,
         onDestinationSelected: (value) => setState(() => _index = value),
         destinations: [
@@ -133,7 +134,7 @@ class _ShellState extends State<Shell> {
           ),
           const NavigationDestination(
             icon: Icon(Icons.search),
-            label: 'Browse',
+            label: 'Search',
           ),
           const NavigationDestination(
             icon: Icon(Icons.bookmark_border),

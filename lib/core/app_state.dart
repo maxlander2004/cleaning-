@@ -155,6 +155,17 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setModulePinned(InstalledModule module, bool pinned) async {
+    await (db.db).then((d) => d.update(
+          'modules',
+          {'pinned': pinned ? 1 : 0},
+          where: 'module_id = ?',
+          whereArgs: [module.moduleId],
+        ));
+    installed = await db.installedModules();
+    notifyListeners();
+  }
+
   /// Loads (or reuses) the runtime for a module: the WebView host that runs the
   /// module's `index.js`. Throws [ModuleRuntimeException] with a readable reason
   /// when the package is broken or has no script.
@@ -263,6 +274,42 @@ class AppState extends ChangeNotifier {
     final removed = await downloads.pruneOrphans();
     await _reloadDownloads();
     return removed;
+  }
+
+  Future<List<({String query, DateTime time, String? key})>> searchHistory() =>
+      db.searchHistory();
+
+  Future<void> addSearchHistory(String query, {String? cacheKey}) =>
+      db.addSearchHistory(query, cacheKey: cacheKey);
+
+  Future<void> deleteSearchHistory(String query) => db.deleteSearchHistory(query);
+
+  Future<void> clearSearchHistory() => db.clearSearchHistory();
+
+  Set<String> get selectedSearchPlugins {
+    final raw = settings['search.selectedPlugins'];
+    if (raw == null || raw.isEmpty) return <String>{};
+    return raw.split(',').where((e) => e.isNotEmpty).toSet();
+  }
+
+  Set<String> get selectedSearchTypes {
+    final raw = settings['search.selectedTypes'];
+    if (raw == null || raw.isEmpty) return {'movie', 'series', 'anime'};
+    return raw.split(',').where((e) => e.isNotEmpty).toSet();
+  }
+
+  Future<void> saveSearchSelection(Set<String> plugins, Set<String> types) async {
+    await setSetting('search.selectedPlugins', plugins.join(','));
+    await setSetting('search.selectedTypes', types.join(','));
+  }
+
+  bool get advancedSearch => settings['search.advanced'] != '0';
+  bool get searchSuggestions => settings['search.suggestions'] != '0';
+
+  String get tmdbApiKey {
+    const fromEnv = String.fromEnvironment('TMDB_API_KEY');
+    if (fromEnv.isNotEmpty) return fromEnv;
+    return settings['tmdbApiKey'] ?? '';
   }
 
   Future<void> setSetting(String key, String value) async {

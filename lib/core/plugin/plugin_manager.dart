@@ -1,0 +1,101 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../app_state.dart';
+import '../models.dart';
+import 'module_plugin.dart';
+import 'plugin.dart';
+
+class PluginManager extends ChangeNotifier {
+  PluginManager({required this.state}) {
+    state.addListener(_onStateChanged);
+    _previousInstalled = state.installed.map((m) => m.moduleId).toSet();
+  }
+
+  final AppState state;
+  Set<String> _previousInstalled = <String>{};
+
+  static const String _kActivePlugin = 'active_plugin_id';
+
+  final List<Plugin> _plugins = <Plugin>[];
+  String? _activeId;
+  bool _loading = false;
+  String? _error;
+
+  List<Plugin> get plugins => List.unmodifiable(_plugins);
+  Plugin? get active => _plugins.isEmpty
+      ? null
+      : _plugins.firstWhere(
+          (p) => p.id == _activeId,
+          orElse: () => _plugins.first,
+        );
+  bool get loading => _loading;
+  String? get error => _error;
+
+  Future<void> init() async {
+    final prefs = await SharedPreferences.getInstance();
+    _activeId = prefs.getString(_kActivePlugin);
+    await rebuild();
+  }
+
+  /// Rebuilds the plugin list from the currently installed+enabled modules.
+  void _onStateChanged() {
+    final now = state.installed.map((m) => m.moduleId).toSet();
+    if (now.length != _previousInstalled.length ||
+        !now.containsAll(_previousInstalled)) {
+      _previousInstalled = now;
+      unawaited(rebuild());
+    }
+  }
+
+  Future<void> rebuild() async {
+    _plugins
+      ..clear()
+      ..addAll(state.enabledModules.map(
+        (m) => ModulePlugin(module: m, state: state),
+      ));
+    if (_plugins.isEmpty) {
+      _activeId = null;
+    } else if (_activeId == null ||
+        !_plugins.any((p) => p.id == _activeId)) {
+      _activeId = _plugins.first.id;
+    }
+    notifyListeners();
+  }
+
+  Future<void> select(String id) async {
+    if (!_plugins.any((p) => p.id == id)) return;
+    _activeId = id;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kActivePlugin, id);
+    notifyListeners();
+  }
+
+  /// Loads the active plugin's sections, reporting loading/error state.
+  Future<List<HomeSection>> loadSections() async {
+    final plugin = active;
+    if (plugin == null) {
+      _error = null;
+      _loading = false;
+      notifyListeners();
+      return const <HomeSection>[];
+    }
+    _loading = true;
+    _error = null;
+    notifyListeners();
+    try {
+      final sections = await plugin.getHomeSections();
+      _loading = false;
+      _error = null;
+      notifyListeners();
+      return sections;
+    } on Object catch (e) {
+      _loading = false;
+      _error = e.toString();
+      notifyListeners();
+      return const <HomeSection>[];
+    }
+  }
+}

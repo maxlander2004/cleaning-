@@ -228,6 +228,11 @@ class _ModulesPanelState extends State<ModulesPanel> {
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    IconButton(
+                      tooltip: module.pinned ? 'Unpin' : 'Pin',
+                      icon: Icon(module.pinned ? Icons.push_pin : Icons.push_pin_outlined),
+                      onPressed: () => state.setModulePinned(module, !module.pinned),
+                    ),
                     Switch(
                       value: module.enabled,
                       onChanged: (value) =>

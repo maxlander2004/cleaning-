@@ -15,6 +15,7 @@ class InstalledModule {
     this.contentType = 'video',
     this.sha256,
     this.enabled = true,
+    this.pinned = false,
   });
 
   final String moduleId;
@@ -27,9 +28,10 @@ class InstalledModule {
   final String installPath;
   final String? sha256;
   final bool enabled;
+  final bool pinned;
   final DateTime installedAt;
 
-  InstalledModule copyWith({bool? enabled}) => InstalledModule(
+  InstalledModule copyWith({bool? enabled, bool? pinned}) => InstalledModule(
         moduleId: moduleId,
         familyId: familyId,
         name: name,
@@ -40,6 +42,7 @@ class InstalledModule {
         installPath: installPath,
         sha256: sha256,
         enabled: enabled ?? this.enabled,
+        pinned: pinned ?? this.pinned,
         installedAt: installedAt,
       );
 
@@ -54,6 +57,7 @@ class InstalledModule {
         'install_path': installPath,
         'sha256': sha256,
         'enabled': enabled ? 1 : 0,
+        'pinned': pinned ? 1 : 0,
         'installed_at': installedAt.millisecondsSinceEpoch,
       };
 
@@ -68,6 +72,7 @@ class InstalledModule {
         installPath: (row['install_path'] as String?) ?? '',
         sha256: row['sha256'] as String?,
         enabled: (row['enabled'] as int?) == 1,
+        pinned: (row['pinned'] as int?) == 1,
         installedAt: DateTime.fromMillisecondsSinceEpoch(
           (row['installed_at'] as int?) ?? 0,
         ),
@@ -230,8 +235,9 @@ class AppDatabase {
     final path = await getDatabasesPath();
     final opened = await openDatabase(
       p.join(path, 'synthetiq.db'),
-      version: 1,
+      version: 2,
       onCreate: _onCreate,
+      onUpgrade: _onUpgrade,
     );
     _db = opened;
     return opened;
@@ -250,6 +256,7 @@ class AppDatabase {
         install_path TEXT,
         sha256 TEXT,
         enabled INTEGER NOT NULL DEFAULT 1,
+        pinned INTEGER NOT NULL DEFAULT 0,
         installed_at INTEGER NOT NULL
       )
     ''');
@@ -292,6 +299,32 @@ class AppDatabase {
     await d.execute('''
       CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)
     ''');
+    await d.execute('''
+      CREATE TABLE search_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        query TEXT NOT NULL,
+        searched_at INTEGER NOT NULL,
+        cache_key TEXT
+      )
+    ''');
+  }
+
+  Future<void> _onUpgrade(Database d, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) {
+      try {
+        await d.execute('ALTER TABLE modules ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0');
+      } on Object {
+        // Column may already exist; ignore.
+      }
+      await d.execute('''
+        CREATE TABLE IF NOT EXISTS search_history (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          query TEXT NOT NULL,
+          searched_at INTEGER NOT NULL,
+          cache_key TEXT
+        )
+      ''');
+    }
   }
 
   Future<List<InstalledModule>> installedModules() async {
@@ -433,6 +466,38 @@ class AppDatabase {
       for (final row in rows)
         (row['k'] as String): (row['v'] as String?) ?? '',
     };
+  }
+
+  Future<void> addSearchHistory(String query, {String? cacheKey}) async {
+    if (query.trim().isEmpty) return;
+    await (await db).insert('search_history', {
+      'query': query.trim(),
+      'searched_at': DateTime.now().millisecondsSinceEpoch,
+      'cache_key': cacheKey,
+    });
+    // Keep newest 50.
+    await (await db).rawDelete(
+      'DELETE FROM search_history WHERE id NOT IN (SELECT id FROM search_history ORDER BY searched_at DESC LIMIT 50)',
+    );
+  }
+
+  Future<List<({String query, DateTime time, String? key})>> searchHistory() async {
+    final rows = await (await db).query('search_history', orderBy: 'searched_at DESC');
+    return rows
+        .map((r) => (
+              query: (r['query'] as String?) ?? '',
+              time: DateTime.fromMillisecondsSinceEpoch((r['searched_at'] as int?) ?? 0),
+              key: r['cache_key'] as String?,
+            ))
+        .toList(growable: false);
+  }
+
+  Future<void> deleteSearchHistory(String query) async {
+    await (await db).delete('search_history', where: 'query = ?', whereArgs: [query]);
+  }
+
+  Future<void> clearSearchHistory() async {
+    await (await db).delete('search_history');
   }
 
   Future<void> close() async {

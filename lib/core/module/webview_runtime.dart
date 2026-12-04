@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 
 import '../db/app_database.dart';
 import '../models.dart';
+import '../plugin/plugin.dart';
 import 'module_runtime.dart';
 import 'webview_bridge.dart';
 
@@ -124,6 +125,76 @@ class ModuleWebViewRuntime implements ModuleRuntime {
     }
 
     return _unique(sections).take(60).toList(growable: false);
+  }
+
+  @override
+  Future<List<HomeSection>> homeSections({int page = 1}) async {
+    final result = <HomeSection>[];
+    if (await _has('discoveryHome')) {
+      try {
+        final raw = await _invoke('discoveryHome', const []);
+        if (raw is Map) {
+          final sections = raw['sections'];
+          if (sections is List) {
+            for (final entry in sections) {
+              if (entry is! Map) continue;
+              final map = Map<String, dynamic>.from(entry);
+              final title = (map['title'] ?? map['name'] ?? 'Section').toString();
+              final items = <ContentItem>[];
+              final rawItems = map['items'] ?? map['results'];
+              if (rawItems is List) {
+                for (final it in rawItems) {
+                  final m = _item(it);
+                  if (m != null) items.add(contentFromMedia(m));
+                }
+              }
+              if (items.isNotEmpty) {
+                result.add(HomeSection(title: title, items: items));
+              }
+            }
+          }
+        }
+        // Fallback: treat the whole payload as one section.
+        if (result.isEmpty) {
+          final collected = <MediaItem>[];
+          _collect(raw, collected);
+          if (collected.isNotEmpty) {
+            result.add(HomeSection(
+              title: 'Home',
+              items: collected.map(contentFromMedia).toList(growable: false),
+            ));
+          }
+        }
+      } on ModuleRuntimeException {
+        // Fall through to feed fallback below.
+      }
+    }
+
+    if (result.isEmpty && await _has('discoveryFeed')) {
+      try {
+        final collected = <MediaItem>[];
+        _collect(await _invoke('discoveryFeed', const ['browse', 1]), collected);
+        if (collected.isNotEmpty) {
+          result.add(HomeSection(
+            title: 'Browse',
+            items: collected.map(contentFromMedia).toList(growable: false),
+          ));
+        }
+      } on ModuleRuntimeException {
+        // ignore
+      }
+    }
+
+    if (result.isEmpty) {
+      final flat = await home(page: page);
+      if (flat.isNotEmpty) {
+        result.add(HomeSection(
+          title: 'Home',
+          items: flat.map(contentFromMedia).toList(growable: false),
+        ));
+      }
+    }
+    return result;
   }
 
   @override

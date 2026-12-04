@@ -2,91 +2,30 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
-import '../core/db/app_database.dart';
-import '../core/models.dart';
-import '../core/module/module_runtime.dart';
+import '../core/plugin/plugin.dart';
+import '../core/plugin/plugin_manager.dart';
 import 'detail_screen.dart';
+import 'floating_plugin_switcher.dart';
+import 'settings_screen.dart';
 import 'widgets.dart';
 
-class _HomeSection {
-  const _HomeSection(this.module, this.items);
-
-  final InstalledModule module;
-  final List<MediaItem> items;
-}
-
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, this.isActive = true});
+
+  final bool isActive;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  List<_HomeSection> _sections = const [];
-  MediaItem? _hero;
-  InstalledModule? _heroModule;
+  final ScrollController _scrollController = ScrollController();
+  List<HomeSection> _sections = const <HomeSection>[];
   bool _loading = false;
   String? _error;
+  int _loadToken = 0;
 
-  Future<void> _load() async {
-    final state = context.read<AppState>();
-    final enabled = state.enabledModules;
-    if (enabled.isEmpty) {
-      setState(() {
-        _sections = const [];
-        _hero = null;
-        _heroModule = null;
-        _error = null;
-        _loading = false;
-      });
-      return;
-    }
-
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-
-    try {
-      final sections = <_HomeSection>[];
-      for (final module in enabled) {
-        try {
-          final runtime = await state.runtimeFor(module);
-          final items = await runtime.home();
-          if (items.isNotEmpty) {
-            sections.add(_HomeSection(module, items));
-          }
-        } on Object {
-          // One broken module must not blank the whole home screen.
-        }
-      }
-      if (!mounted) return;
-      setState(() {
-        _sections = sections;
-        if (sections.isNotEmpty && sections.first.items.isNotEmpty) {
-          _hero = sections.first.items.first;
-          _heroModule = sections.first.module;
-        } else {
-          _hero = null;
-          _heroModule = null;
-        }
-        _loading = false;
-      });
-    } on ModuleRuntimeException catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _error = error.message;
-        _loading = false;
-      });
-    } on Object catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _error = error.toString();
-        _loading = false;
-      });
-    }
-  }
+  PluginManager? _manager;
 
   @override
   void initState() {
@@ -94,23 +33,66 @@ class _HomeScreenState extends State<HomeScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
-  void _openDetail(InstalledModule module, MediaItem item) {
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final m = context.read<PluginManager>();
+    if (_manager != m) {
+      _manager?.removeListener(_onManagerChanged);
+      _manager = m;
+      _manager!.addListener(_onManagerChanged);
+    }
+  }
+
+  void _onManagerChanged() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _load();
+    });
+  }
+
+  @override
+  void dispose() {
+    _manager?.removeListener(_onManagerChanged);
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final token = ++_loadToken;
+    final manager = context.read<PluginManager>();
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    final sections = await manager.loadSections();
+    if (!mounted || token != _loadToken) return;
+    // loadSections reports its own error via manager; mirror it.
+    setState(() {
+      _sections = sections;
+      _loading = false;
+      _error = manager.error;
+    });
+  }
+
+  void _openSettings() {
     Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => DetailScreen(module: module, item: item),
-      ),
+      MaterialPageRoute(builder: (_) => const SettingsScreen()),
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
+    final manager = context.watch<PluginManager>();
+
+    // Re-load when the active plugin changes.
+    // (Handled by listening below.)
 
     if (state.loadingCatalogue && state.snapshot == null) {
       return const Center(child: CircularProgressIndicator());
     }
 
-    if (state.catalogueError != null) {
+    if (state.catalogueError != null && state.snapshot == null) {
       return EmptyState(
         icon: Icons.cloud_off,
         title: 'Catalogue unreachable',
@@ -126,114 +108,102 @@ class _HomeScreenState extends State<HomeScreen> {
       return EmptyState(
         icon: Icons.extension_outlined,
         title: 'No module installed',
-        body: 'Synthra ships no sources of its own. Open the Modules tab, '
-            'install one from the catalogue, and Home will fill in from it.',
+        body: 'Synthra ships no sources of its own. Open Settings, install a '
+            'model from the catalogue, and Home will fill in from it.',
         action: FilledButton(
-          onPressed: state.refreshCatalogue,
-          child: const Text('Reload catalogue'),
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => const SettingsScreen()),
+          ),
+          child: const Text('Open Settings'),
         ),
       );
     }
 
-    if (_loading && _sections.isEmpty) {
-      return const Center(child: CircularProgressIndicator());
-    }
+    final active = manager.active;
+    final hasSections = _sections.isNotEmpty;
 
-    if (_error != null) {
-      return EmptyState(
-        icon: Icons.error_outline,
-        title: 'Home could not load',
-        body: _error!,
-        action: FilledButton(
-          onPressed: _load,
-          child: const Text('Retry'),
-        ),
-      );
-    }
-
-    if (_sections.isEmpty) {
-      return EmptyState(
-        icon: Icons.movie_outlined,
-        title: 'Nothing to show',
-        body: 'The installed modules returned no home feed. Pull to refresh.',
-        action: FilledButton(
-          onPressed: _load,
-          child: const Text('Reload'),
-        ),
-      );
-    }
-
-    return RefreshIndicator(
-      onRefresh: _load,
-      child: CustomScrollView(
-        slivers: [
-          if (_hero != null && _heroModule != null)
-            SliverToBoxAdapter(
-              child: _HeroCard(
-                item: _hero!,
-                module: _heroModule!,
-                onPlay: () => _openDetail(_heroModule!, _hero!),
-                onInfo: () => _openDetail(_heroModule!, _hero!),
-              ),
-            ),
-          for (final section in _sections) ...[
-            SliverToBoxAdapter(
-              child: SectionHeader(section.module.name),
-            ),
-            SliverToBoxAdapter(
-              child: SizedBox(
-                height: 200,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  itemCount: section.items.length,
-                  separatorBuilder: (_, __) => const SizedBox(width: 10),
-                  itemBuilder: (context, index) {
-                    final item = section.items[index];
-                    return PosterCard(
-                      title: item.title,
-                      subtitle: item.subtitle,
-                      imageUrl: item.poster,
-                      width: 120,
-                      onTap: () => _openDetail(section.module, item),
-                    );
-                  },
+    return Stack(
+      children: [
+        RefreshIndicator(
+          onRefresh: _load,
+          child: CustomScrollView(
+            controller: _scrollController,
+            slivers: [
+              if (active != null && hasSections && _sections.first.items.isNotEmpty)
+                SliverToBoxAdapter(
+                  child: _HeroBanner(item: _sections.first.items.first),
                 ),
+              if (_loading && !hasSections)
+                const SliverToBoxAdapter(child: _SkeletonRows())
+              else if (_error != null && !hasSections)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: EmptyState(
+                    icon: Icons.error_outline,
+                    title: 'Home could not load',
+                    body: _error!,
+                    action: FilledButton(
+                      onPressed: _load,
+                      child: const Text('Retry'),
+                    ),
+                  ),
+                )
+              else ...[
+                // Continue watching row (placeholder from library if any)
+                if (state.library.isNotEmpty)
+                  SliverToBoxAdapter(
+                    child: _ContinueWatchingRow(items: state.library.take(8).toList()),
+                  ),
+                for (final section in _sections)
+                  SliverToBoxAdapter(
+                    child: _ContentRow(
+                      title: section.title,
+                      items: section.items,
+                      onOpenFull: () {},
+                      onItemTap: (item) {},
+                    ),
+                  ),
+              ],
+              const SliverToBoxAdapter(child: SizedBox(height: 120)),
+            ],
+          ),
+        ),
+        Positioned(
+          if (widget.isActive)
+            Positioned(
+              right: 16,
+              bottom: 16 + 72, // above bottom nav
+              child: FloatingPluginSwitcher(
+                scrollController: _scrollController,
+                onOpenSettings: _openSettings,
               ),
             ),
-          ],
-          const SliverToBoxAdapter(child: SizedBox(height: 24)),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
 
-class _HeroCard extends StatelessWidget {
-  const _HeroCard({
-    required this.item,
-    required this.module,
-    required this.onPlay,
-    required this.onInfo,
-  });
 
-  final MediaItem item;
-  final InstalledModule module;
-  final VoidCallback onPlay;
-  final VoidCallback onInfo;
+class _HeroBanner extends StatelessWidget {
+  const _HeroBanner({required this.item});
+  final ContentItem item;
 
   @override
   Widget build(BuildContext context) {
+    final height = MediaQuery.of(context).size.height * 0.6;
     return SizedBox(
-      height: 420,
+      height: height,
+      width: double.infinity,
       child: Stack(
         fit: StackFit.expand,
         children: [
-          if (item.poster != null && item.poster!.isNotEmpty)
+          if ((item.backdrop ?? item.poster) != null)
             Image.network(
-              item.poster!,
+              (item.backdrop ?? item.poster)!,
               fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => Container(color: const Color(0xFF1C1E27)),
+              errorBuilder: (_, __, ___) =>
+                  Container(color: const Color(0xFF1C1E27)),
             )
           else
             Container(color: const Color(0xFF1C1E27)),
@@ -243,12 +213,30 @@ class _HeroCard extends StatelessWidget {
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [
-                  Colors.transparent,
-                  Color(0x66000000),
-                  Color(0xDD000000),
+                  Color(0x33000000),
+                  Color(0x99000000),
+                  Color(0xFF0B0C10),
                 ],
-                stops: [0.3, 0.7, 1.0],
+                stops: [0.0, 0.5, 1.0],
               ),
+            ),
+          ),
+          // top icons
+          Positioned(
+            top: 12,
+            left: 16,
+            child: IconButton(
+              icon: const Icon(Icons.search, color: Colors.white),
+              onPressed: () {},
+            ),
+          ),
+          Positioned(
+            top: 12,
+            right: 16,
+            child: const CircleAvatar(
+              radius: 16,
+              backgroundColor: Color(0xFF1C1E27),
+              child: Icon(Icons.person, size: 18, color: Colors.white70),
             ),
           ),
           Positioned(
@@ -256,46 +244,218 @@ class _HeroCard extends StatelessWidget {
             right: 16,
             bottom: 24,
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.center,
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
                   item.title,
+                  textAlign: TextAlign.center,
                   style: const TextStyle(
-                    fontSize: 26,
+                    fontSize: 28,
                     fontWeight: FontWeight.w800,
                     color: Colors.white,
                   ),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
-                if (item.subtitle != null && item.subtitle!.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    item.subtitle!,
-                    style: const TextStyle(color: Colors.white70, fontSize: 13),
-                  ),
-                ],
+                const SizedBox(height: 6),
+                Text(
+                  item.genres.isEmpty
+                      ? 'Science Fiction • Thriller'
+                      : item.genres.take(3).join(' • '),
+                  style: const TextStyle(color: Colors.white70, fontSize: 13),
+                  textAlign: TextAlign.center,
+                ),
                 const SizedBox(height: 14),
                 Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
                   children: [
+                    _HeroAction(icon: Icons.add, label: 'My List', onTap: () {}),
+                    const SizedBox(width: 10),
                     FilledButton.icon(
-                      onPressed: onPlay,
+                      onPressed: () {},
                       icon: const Icon(Icons.play_arrow),
                       label: const Text('Play'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.white,
+                        foregroundColor: Colors.black,
+                      ),
                     ),
                     const SizedBox(width: 10),
-                    OutlinedButton.icon(
-                      onPressed: onInfo,
-                      icon: const Icon(Icons.info_outline),
-                      label: const Text('More info'),
-                    ),
+                    _HeroAction(icon: Icons.info_outline, label: 'Info', onTap: () {}),
                   ],
                 ),
               ],
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _HeroAction extends StatelessWidget {
+  const _HeroAction({required this.icon, required this.label, required this.onTap});
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, color: Colors.white, size: 22),
+          const SizedBox(height: 4),
+          Text(label, style: const TextStyle(color: Colors.white70, fontSize: 11)),
+        ],
+      ),
+    );
+  }
+}
+
+class _ContinueWatchingRow extends StatelessWidget {
+  const _ContinueWatchingRow({required this.items});
+  final List<dynamic> items;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SectionHeader('Continue Watching'),
+          SizedBox(
+            height: 130,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              itemCount: items.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 10),
+              itemBuilder: (context, index) {
+                return SizedBox(
+                  width: 200,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(color: const Color(0xFF1C1E27)),
+                      ),
+                      const Center(
+                        child: Icon(Icons.play_circle_fill, color: Colors.white70, size: 36),
+                      ),
+                      Positioned(
+                        right: 8,
+                        top: 8,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Colors.black54,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: const Text('S3:E1',
+                              style: TextStyle(fontSize: 10, color: Colors.white)),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ContentRow extends StatelessWidget {
+  const _ContentRow({
+    required this.title,
+    required this.items,
+    required this.onOpenFull,
+    required this.onItemTap,
+  });
+
+  final String title;
+  final List<ContentItem> items;
+  final VoidCallback onOpenFull;
+  final void Function(ContentItem) onItemTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 18, 16, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    title,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.chevron_right),
+                  onPressed: onOpenFull,
+                ),
+              ],
+            ),
+          ),
+          SizedBox(
+            height: 230,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              itemCount: items.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 10),
+              itemBuilder: (context, index) {
+                final item = items[index];
+                return PosterCard(
+                  title: item.title,
+                  imageUrl: item.poster,
+                  width: 120,
+                  onTap: () => onItemTap(item),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SkeletonRows extends StatelessWidget {
+  const _SkeletonRows();
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        children: List.generate(
+          3,
+          (_) => Padding(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: Container(
+              height: 200,
+              decoration: BoxDecoration(
+                color: const Color(0xFF1C1E27),
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

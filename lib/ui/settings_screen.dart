@@ -161,6 +161,35 @@ class SettingsScreen extends StatelessWidget {
                 state.setSetting('allowIncompatible', value ? '1' : '0'),
           ),
           const Divider(),
+          const SectionHeader('Search'),
+          SwitchListTile(
+            title: const Text('Advanced search'),
+            subtitle: const Text('One section per plugin; otherwise a single merged grid.'),
+            value: state.advancedSearch,
+            onChanged: (v) => state.setSetting('search.advanced', v ? '1' : '0'),
+          ),
+          SwitchListTile(
+            title: const Text('Search suggestions'),
+            subtitle: const Text('TMDB suggestions while typing.'),
+            value: state.searchSuggestions,
+            onChanged: (v) => state.setSetting('search.suggestions', v ? '1' : '0'),
+          ),
+          ListTile(
+            title: const Text('TMDB API key'),
+            subtitle: Text(
+              state.tmdbApiKey.isEmpty ? 'Not set' : '••••${state.tmdbApiKey.substring(state.tmdbApiKey.length > 4 ? state.tmdbApiKey.length - 4 : 0)}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: const Icon(Icons.edit_outlined),
+            onTap: () => _edit(
+              context,
+              'TMDB API key',
+              state.tmdbApiKey,
+              (value) => state.setSetting('tmdbApiKey', value),
+            ),
+          ),
+          const Divider(),
           const SectionHeader('Downloads'),
           SwitchListTile(
             title: const Text('Queue on Wi-Fi only'),

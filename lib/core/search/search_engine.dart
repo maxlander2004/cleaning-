@@ -1,0 +1,219 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../app_state.dart';
+import '../db/app_database.dart';
+import '../models.dart';
+import '../plugin/module_plugin.dart';
+import '../plugin/plugin.dart';
+
+/// One page of results from a single plugin.
+class PluginSearchPage {
+  const PluginSearchPage({
+    required this.pluginId,
+    required this.pluginName,
+    required this.items,
+    required this.page,
+    required this.hasMore,
+  });
+
+  final String pluginId;
+  final String pluginName;
+  final List<MediaItem> items;
+  final int page;
+  final bool hasMore;
+}
+
+/// A single search result tagged with its source plugin.
+class TaggedResult {
+  const TaggedResult({required this.item, required this.pluginId, required this.pluginName});
+
+  final MediaItem item;
+  final String pluginId;
+  final String pluginName;
+}
+
+class SearchEngine {
+  SearchEngine({required this.state});
+
+  final AppState state;
+
+  int _searchCounter = 0;
+  int? _activeSearchId;
+  final Map<String, CancelToken> _pluginTokens = <String, CancelToken>{};
+
+  /// Currently running search id (for stale-result protection).
+  int? get activeSearchId => _activeSearchId;
+
+  /// Cancels any in-flight search.
+  void cancel() {
+    for (final t in _pluginTokens.values) {
+      t.cancel();
+    }
+    _pluginTokens.clear();
+    _activeSearchId = null;
+  }
+
+  /// Runs a new search. Returns the search id. Results are delivered via [onPage].
+  /// [onPage] is called per plugin as soon as it returns.
+  Future<int> search({
+    required String query,
+    required Set<String> selectedPlugins,
+    required Set<String> selectedTypes,
+    required void Function(String pluginId, PluginSearchPage page) onPage,
+    required void Function(String pluginId, Object error) onError,
+  }) async {
+    cancel();
+    final id = ++_searchCounter;
+    _activeSearchId = id;
+
+    if (query.trim().length < 2) {
+      return id;
+    }
+
+    // Resolve candidate plugins.
+    final allPlugins = state.enabledModules
+        .map((m) => ModulePluginWrapper(m, state))
+        .toList(growable: false);
+    // Filter by selection.
+    var candidates = allPlugins
+        .where((p) => selectedPlugins.isEmpty || selectedPlugins.contains(p.id))
+        .toList(growable: false);
+    // Then by selected types.
+    final beforeType = List<Plugin>.from(candidates);
+    final typeFiltered = candidates
+        .where((p) => p.supportedTypes.any((t) => selectedTypes.contains(t)))
+        .toList(growable: false);
+    if (typeFiltered.isNotEmpty) {
+      candidates = typeFiltered;
+    } else if (beforeType.isNotEmpty) {
+      candidates = beforeType; // fallback
+    }
+
+    // Sort A-Z.
+    candidates.sort((a, b) => a.name.compareTo(b.name));
+
+    // Run in parallel with per-plugin timeout.
+    final futures = <Future<void>>[];
+    for (final plugin in candidates) {
+      futures.add(_runPlugin(
+        searchId: id,
+        plugin: plugin,
+        query: query,
+        page: 1,
+        onPage: onPage,
+        onError: onError,
+      ));
+    }
+    await Future.wait(futures, eagerError: false);
+    return id;
+  }
+
+  Future<void> _runPlugin({
+    required int searchId,
+    required Plugin plugin,
+    required String query,
+    required int page,
+    required void Function(String, PluginSearchPage) onPage,
+    required void Function(String, Object) onError,
+  }) async {
+    if (searchId != _activeSearchId) return;
+    final token = SearchCancelToken();
+    _pluginTokens[plugin.id] = token;
+    try {
+      final items = await plugin
+          .search(query, page: page)
+          .timeout(const Duration(seconds: 15));
+      if (searchId != _activeSearchId) return;
+      if (token.isCancelled) return;
+      onPage(
+        plugin.id,
+        PluginSearchPage(
+          pluginId: plugin.id,
+          pluginName: plugin.name,
+          items: items,
+          page: page,
+          hasMore: items.length >= 10,
+        ),
+      );
+    } on Object catch (e) {
+      if (searchId != _activeSearchId) return;
+      if (token.isCancelled) return;
+      onError(plugin.id, e);
+    } finally {
+      _pluginTokens.remove(plugin.id);
+    }
+  }
+
+  /// Loads the next page for a single plugin. Returns null if already loading (double-tap lock).
+  final Set<String> _loadingMore = <String>{};
+
+  Future<PluginSearchPage?> loadMore({
+    required String query,
+    required Plugin plugin,
+    required int nextPage,
+    required Set<String> seenUrls,
+  }) async {
+    final key = '${plugin.id}:$nextPage';
+    if (_loadingMore.contains(key)) return null;
+    _loadingMore.add(key);
+    try {
+      final items = await plugin.search(query, page: nextPage).timeout(const Duration(seconds: 15));
+      final deduped = <MediaItem>[];
+      for (final it in items) {
+        if (seenUrls.contains(it.id)) continue;
+        seenUrls.add(it.id);
+        deduped.add(it);
+      }
+      return PluginSearchPage(
+        pluginId: plugin.id,
+        pluginName: plugin.name,
+        items: deduped,
+        page: nextPage,
+        hasMore: items.length >= 10,
+      );
+    } on Object {
+      return null;
+    } finally {
+      _loadingMore.remove(key);
+    }
+  }
+
+  bool get isStale => false;
+}
+
+/// Minimal cancel token.
+class SearchCancelToken {
+  bool _cancelled = false;
+  bool get isCancelled => _cancelled;
+  void cancel() => _cancelled = true;
+}
+
+/// Wrapper to expose Plugin.search uniformly. ModulePlugin already implements Plugin.search;
+/// this just adapts InstalledModule if needed.
+class ModulePluginWrapper implements Plugin {
+  ModulePluginWrapper(this.module, this.state);
+
+  final InstalledModule module;
+  final AppState state;
+
+  late final _inner = ModulePlugin(module: module, state: state);
+
+  @override
+  String get id => _inner.id;
+  @override
+  String get name => _inner.name;
+  @override
+  IconData get icon => _inner.icon;
+  @override
+  Set<String> get supportedTypes => _inner.supportedTypes;
+  @override
+  String get lang => _inner.lang;
+  @override
+  bool get hasQuickSearch => _inner.hasQuickSearch;
+  @override
+  Future<List<HomeSection>> getHomeSections() => _inner.getHomeSections();
+  @override
+  Future<List<MediaItem>> search(String query, {int page = 1}) => _inner.search(query, page: page);
+}

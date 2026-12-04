@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import 'app.dart';
 import 'core/app_state.dart';
+import 'core/plugin/plugin_manager.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -13,6 +14,7 @@ Future<void> main() async {
   MediaKit.ensureInitialized();
 
   final state = AppState();
+  final plugins = PluginManager(state: state);
   var version = '0.1.0';
   try {
     final info = await PackageInfo.fromPlatform();
@@ -24,9 +26,13 @@ Future<void> main() async {
 
   try {
     await state.init(version: version);
+    await plugins.init();
     runApp(
-      ChangeNotifierProvider.value(
-        value: state,
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: state),
+          ChangeNotifierProvider.value(value: plugins),
+        ],
         child: const SynthraApp(),
       ),
     );
