@@ -42,18 +42,16 @@ jobs:
           sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET" />\n    <application#' android/app/src/main/AndroidManifest.xml
           # Create the permissive network security config (see item 6).
           mkdir -p android/app/src/main/res/xml
-          cat > android/app/src/main/res/xml/network_security_config.xml <<'EOF'
-<?xml version="1.0" encoding="utf-8"?>
-<network-security-config>
-    <base-config cleartextTrafficPermitted="true">
-        <trust-anchors>
-            <certificates src="system" />
-        </trust-anchors>
-    </base-config>
-</network-security-config>
-EOF
+          printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>' '<network-security-config>' '    <base-config cleartextTrafficPermitted="true">' '        <trust-anchors>' '            <certificates src="system" />' '        </trust-anchors>' '    </base-config>' '</network-security-config>' > android/app/src/main/res/xml/network_security_config.xml
           # Reference it from the manifest.
-          sed -i 's#<application #<application android:networkSecurityConfig="@xml/network_security_config" #' android/app/src/main/AndroidManifest.xml
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('android/app/src/main/AndroidManifest.xml')
+          s = p.read_text()
+          if 'networkSecurityConfig' not in s:
+              s = s.replace('<application', '<application android:networkSecurityConfig="@xml/network_security_config"', 1)
+          p.write_text(s)
+          PY
           grep -q 'android.permission.INTERNET' android/app/src/main/AndroidManifest.xml
           # Release lint crashes inside AGP's JavaDoc parser while it analyzes
           # webview_flutter_android's own sources (NoSuchMethodError in
