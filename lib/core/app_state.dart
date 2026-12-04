@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 
 import 'catalogue/catalogue_client.dart';
 import 'catalogue/module_installer.dart';
@@ -47,6 +48,10 @@ class AppState extends ChangeNotifier {
 
   ModuleRuntime? _runtime;
   InstalledModule? _runtimeModule;
+
+  /// The currently loaded module runtime, exposed so the UI can keep its
+  /// WebView attached to the widget tree (an unattached WebView never runs JS).
+  ModuleRuntime? get currentRuntime => _runtime;
   StreamSubscription<void>? _downloadSubscription;
 
   String get repositoryUrl =>
@@ -132,9 +137,24 @@ class AppState extends ChangeNotifier {
     }
     await existing?.dispose();
     final runtime = ModuleWebViewRuntime();
-    await runtime.load(module);
+    // Expose the runtime (and its WebView controller) before loading so the
+    // host widget mounts the WebView; otherwise the platform view is never
+    // created and the module's JavaScript never runs.
     _runtime = runtime;
     _runtimeModule = module;
+    notifyListeners();
+    try {
+      await WidgetsBinding.instance.endOfFrame;
+      await runtime.load(module);
+    } catch (error) {
+      await runtime.dispose();
+      if (_runtime == runtime) {
+        _runtime = null;
+        _runtimeModule = null;
+      }
+      notifyListeners();
+      rethrow;
+    }
     notifyListeners();
     return runtime;
   }
