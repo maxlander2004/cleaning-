@@ -16,32 +16,36 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  InstalledModule? _module;
+  String? _selectedModuleId;
   List<MediaItem> _items = const [];
   bool _loading = false;
   String? _error;
 
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  InstalledModule? _resolveModule(AppState state) {
+    final enabled = state.enabledModules;
+    if (enabled.isEmpty) return null;
+    if (_selectedModuleId != null) {
+      for (final m in enabled) {
+        if (m.moduleId == _selectedModuleId) return m;
+      }
+    }
+    return enabled.first;
   }
 
   Future<void> _load() async {
     final state = context.read<AppState>();
-    final enabled = state.enabledModules;
-    if (enabled.isEmpty) {
+    final module = _resolveModule(state);
+    if (module == null) {
       setState(() {
-        _module = null;
+        _selectedModuleId = null;
         _items = const [];
         _error = null;
       });
       return;
     }
 
-    final module = enabled.first;
     setState(() {
-      _module = module;
+      _selectedModuleId = module.moduleId;
       _loading = true;
       _error = null;
     });
@@ -67,6 +71,18 @@ class _HomeScreenState extends State<HomeScreen> {
         _loading = false;
       });
     }
+  }
+
+  void _selectModule(String moduleId) {
+    if (_selectedModuleId == moduleId) return;
+    setState(() => _selectedModuleId = moduleId);
+    _load();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
   @override
@@ -102,7 +118,8 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
 
-    final module = _module ?? state.enabledModules.first;
+    final module = _resolveModule(state) ?? state.enabledModules.first;
+    final enabled = state.enabledModules;
 
     return RefreshIndicator(
       onRefresh: _load,
@@ -131,7 +148,9 @@ class _HomeScreenState extends State<HomeScreen> {
               padding: EdgeInsets.all(32),
               child: Center(
                 child: Text(
-                  'The module returned nothing for its home feed.',
+                  'The module returned nothing for its home feed. Try another '
+                  'module below, or pull to refresh.',
+                  textAlign: TextAlign.center,
                   style: TextStyle(color: Colors.white54),
                 ),
               ),
@@ -176,6 +195,29 @@ class _HomeScreenState extends State<HomeScreen> {
                   'returns.',
             ),
           ],
+          SectionHeader('Module'),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final m in enabled)
+                  ChoiceChip(
+                    label: Text(m.name),
+                    selected: m.moduleId == module.moduleId,
+                    onSelected: (_) => _selectModule(m.moduleId),
+                  ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Text(
+              'Switch the module that fills Home. Installed modules only.',
+              style: const TextStyle(fontSize: 11, color: Colors.white30),
+            ),
+          ),
         ],
       ),
     );

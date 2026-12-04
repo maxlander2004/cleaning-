@@ -1,10 +1,11 @@
 {
-  "version": "0.1.0",
-  "build": 1,
-  "apkUrl": "",
+  "version": "0.1.2",
+  "build": 3,
+  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.2/app-release.apk",
   "sha256": "",
   "changelog": [
-    "First draft: catalogue client, verified module install, download queue, libmpv player, update check.",
-    "Modules install but do not run: Contract V4 is undocumented. See docs/CONTRACT-V4.md."
+    "Home now lets you switch the active module from a chip row at the bottom.",
+    "In-app update check points at the v0.1.2 release.",
+    "Clearer messaging when a module returns an empty home feed."
   ]
 }
