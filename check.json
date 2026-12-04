@@ -1,11 +1,11 @@
 {
-  "version": "0.1.2",
-  "build": 3,
-  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.2/app-release.apk",
-  "sha256": "dab4ebaf3da04c043e176ad68c260251cb41f2881d42bb56940bcacf6e1ef78d",
+  "version": "0.1.3",
+  "build": 4,
+  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.3/app-release.apk",
+  "sha256": "",
   "changelog": [
-    "Home now lets you switch the active module from a chip row at the bottom.",
-    "In-app update check points at the v0.1.2 release.",
-    "Clearer messaging when a module returns an empty home feed."
+    "Fix empty home feed: the module WebView is now attached to the widget tree so its JavaScript runs.",
+    "Home module switcher chip row.",
+    "Clearer messaging when a module returns nothing."
   ]
 }
