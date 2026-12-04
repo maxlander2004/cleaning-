@@ -31,6 +31,7 @@ class PlayerScreen extends StatefulWidget {
 class _PlayerScreenState extends State<PlayerScreen> {
   late final Player _player;
   late final VideoController _controller;
+  late final AppState _state;
   Timer? _saveTimer;
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
@@ -43,6 +44,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
   @override
   void initState() {
     super.initState();
+    // Read once, in initState, so nothing below touches BuildContext across an
+    // await.
+    _state = context.read<AppState>();
     _player = Player();
     _controller = VideoController(_player);
     _player.stream.position.listen((value) {
@@ -67,8 +71,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
         Media(widget.source.url, httpHeaders: widget.source.headers),
         play: true,
       );
-      final state = context.read<AppState>();
-      final resume = await state.resumeFor(widget.module.moduleId, _itemId);
+      final resume =
+          await _state.resumeFor(widget.module.moduleId, _itemId);
       if (resume != null && resume > 5000) {
         await _player.seek(Duration(milliseconds: resume));
       }
@@ -81,24 +85,24 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Future<void> _saveProgress() async {
     if (!mounted) return;
     if (_position.inMilliseconds < 5000) return;
-    await context.read<AppState>().saveProgress(
-          widget.module.moduleId,
-          _itemId,
-          _position.inMilliseconds,
-          _duration.inMilliseconds,
-        );
+    await _state.saveProgress(
+      widget.module.moduleId,
+      _itemId,
+      _position.inMilliseconds,
+      _duration.inMilliseconds,
+    );
   }
 
   Future<void> _download() async {
     try {
-      await context.read<AppState>().queueDownload(
-            moduleId: widget.module.moduleId,
-            itemId: _itemId,
-            title: widget.episode == null
-                ? widget.item.title
-                : '${widget.item.title} - ${widget.episode!.title}',
-            source: widget.source,
-          );
+      await _state.queueDownload(
+        moduleId: widget.module.moduleId,
+        itemId: _itemId,
+        title: widget.episode == null
+            ? widget.item.title
+            : '${widget.item.title} - ${widget.episode!.title}',
+        source: widget.source,
+      );
       if (!mounted) return;
       showSnack(context, 'Queued for download.');
     } on Object catch (error) {

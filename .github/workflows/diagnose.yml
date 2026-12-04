@@ -1,8 +1,9 @@
 name: Diagnose
 
+# Manual only: this builds an APK purely to print errors, which is too expensive
+# to run on every push. Use it when a release run fails and the log is too large
+# to read.
 on:
-  push:
-    branches: [ main ]
   workflow_dispatch:
 
 jobs:
