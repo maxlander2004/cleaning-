@@ -1,0 +1,358 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+
+import '../db/app_database.dart';
+import '../models.dart';
+import 'module_runtime.dart';
+import 'webview_bridge.dart';
+
+/// [ModuleRuntime] backed by the WebView JavaScript host.
+///
+/// Contract V4 is a small, readable contract: a module ships `module.json` and
+/// an `index.js` that assigns six functions on `globalThis`. This class reads
+/// the manifest, injects the script once per module, and translates what comes
+/// back into [MediaItem], [MediaDetail] and [StreamSource].
+class ModuleWebViewRuntime implements ModuleRuntime {
+  ModuleWebViewRuntime();
+
+  WebviewJsEngine? _engine;
+  InstalledModule? _module;
+  Map<String, dynamic> _manifest = const {};
+
+  /// What the module logged, for the Modules screen.
+  Stream<String>? get logs => _engine?.logs;
+
+  @override
+  String get describe {
+    final module = _module;
+    if (module == null) return 'not loaded';
+    return 'WebView · Contract V4 · ${_entryPoint(_manifest)}';
+  }
+
+  @override
+  Future<void> load(InstalledModule module) async {
+    final directory = Directory(module.installPath);
+    if (!await directory.exists()) {
+      throw ModuleRuntimeException(
+        'The installed files for ${module.name} are missing from disk.',
+      );
+    }
+
+    var manifest = <String, dynamic>{};
+    final manifestFile = File(p.join(module.installPath, 'module.json'));
+    if (await manifestFile.exists()) {
+      try {
+        final decoded = jsonDecode(await manifestFile.readAsString());
+        if (decoded is Map) manifest = Map<String, dynamic>.from(decoded);
+      } catch (_) {
+        // A manifest we cannot read is not fatal: the default entry is used.
+      }
+    }
+
+    final entry = _entryPoint(manifest);
+    final entryFile = File(p.join(module.installPath, entry));
+    if (!await entryFile.exists()) {
+      throw ModuleRuntimeException(
+        '${module.name} has no $entry, so there is no script for the WebView to run.',
+      );
+    }
+    final source = await entryFile.readAsString();
+
+    final engine = WebviewJsEngine();
+    try {
+      await engine.start();
+      await engine.loadScript(source);
+      if (!await engine.hasFunction('searchResults') &&
+          !await engine.hasFunction('discoveryHome') &&
+          !await engine.hasFunction('extractDetails')) {
+        throw ModuleRuntimeException(
+          '${module.name} loaded but exported none of the Contract V4 functions.',
+        );
+      }
+    } catch (error) {
+      await engine.dispose();
+      throw ModuleRuntimeException(
+        'The WebView could not start ${module.name}: $error',
+      );
+    }
+
+    _engine = engine;
+    _module = module;
+    _manifest = manifest;
+  }
+
+  @override
+  Future<void> dispose() async {
+    await _engine?.dispose();
+    _engine = null;
+    _module = null;
+    _manifest = const {};
+  }
+
+  @override
+  Future<List<MediaItem>> home({int page = 1}) async {
+    final sections = <MediaItem>[];
+
+    if (await _has('discoveryHome')) {
+      try {
+        _collect(await _invoke('discoveryHome', const []), sections);
+      } on ModuleRuntimeException catch (error) {
+        _rethrowUnlessEmpty(error, sections);
+      }
+    }
+
+    if (sections.isEmpty && await _has('discoveryFeed')) {
+      try {
+        _collect(await _invoke('discoveryFeed', const ['browse', 1]), sections);
+      } on ModuleRuntimeException catch (error) {
+        _rethrowUnlessEmpty(error, sections);
+      }
+    }
+
+    if (sections.isEmpty && await _has('searchResults')) {
+      _collect(await _invoke('searchResults', ['', 0]), sections);
+    }
+
+    return _unique(sections).take(60).toList(growable: false);
+  }
+
+  @override
+  Future<List<MediaItem>> search(String query, {int page = 1}) async {
+    if (!await _has('searchResults')) {
+      throw ModuleRuntimeException('${_module?.name ?? 'This module'} has no search.');
+    }
+    // Modules count pages from zero; the app counts from one.
+    final raw = await _invoke('searchResults', [query, page - 1]);
+    final items = <MediaItem>[];
+    _collect(raw, items);
+    return _unique(items).toList(growable: false);
+  }
+
+  @override
+  Future<MediaDetail> detail(MediaItem item) async {
+    final href = _hrefOf(item);
+    if (!await _has('extractDetails')) {
+      throw ModuleRuntimeException('${_module?.name ?? 'This module'} has no details.');
+    }
+
+    final raw = await _invoke('extractDetails', [href]);
+    final map = raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
+    final title = map['title']?.toString().trim() ?? '';
+    final image = map['image']?.toString() ?? item.poster;
+
+    final merged = MediaItem(
+      id: item.id,
+      title: title.isEmpty ? item.title : title,
+      subtitle: item.subtitle,
+      poster: image,
+      payload: <String, dynamic>{...item.payload, ...map, 'href': href},
+    );
+
+    final episodes = <Episode>[];
+    if (await _has('extractEpisodes')) {
+      try {
+        final rawEpisodes = await _invoke('extractEpisodes', [href]);
+        var index = 0;
+        for (final entry in _list(rawEpisodes)) {
+          if (entry is! Map) continue;
+          index++;
+          final episode = Map<String, dynamic>.from(entry);
+          final number = (episode['number'] as num?)?.toInt() ??
+              int.tryParse('${episode['number']}') ??
+              index;
+          episodes.add(
+            Episode(
+              id: (episode['href'] ?? episode['url'] ?? episode['id'] ?? '')
+                  .toString(),
+              title: (episode['title'] ?? episode['name'] ?? 'Episode $number')
+                  .toString(),
+              number: number,
+              season: (episode['season'] as num?)?.toInt() ?? 1,
+              overview: episode['overview']?.toString(),
+              thumbnail:
+                  episode['image']?.toString() ?? episode['thumbnail']?.toString(),
+            ),
+          );
+        }
+      } on ModuleRuntimeException {
+        // A film has no episode list; an empty list is the honest answer.
+      }
+    }
+
+    return MediaDetail(
+      item: merged,
+      overview: map['description']?.toString(),
+      backdrop: image,
+      episodes: episodes,
+    );
+  }
+
+  @override
+  Future<List<StreamSource>> sources(MediaItem item, {Episode? episode}) async {
+    if (!await _has('extractStreamUrl')) {
+      throw ModuleRuntimeException('${_module?.name ?? 'This module'} cannot resolve streams.');
+    }
+    final episodeHref = episode?.id ?? '';
+    final href = episodeHref.isNotEmpty ? episodeHref : _hrefOf(item);
+    final raw = await _invoke('extractStreamUrl', [href]);
+    final result = raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
+
+    final streams = <StreamSource>[];
+    final servers = result['servers'];
+    if (servers is List) {
+      for (final entry in servers) {
+        if (entry is! Map) continue;
+        final server = Map<String, dynamic>.from(entry);
+        final url = (server['url'] ?? server['file'] ?? '').toString();
+        if (url.isEmpty) continue;
+        streams.add(
+          StreamSource(
+            url: url,
+            type: _typeOf(server['streamType'] ?? server['type'], url),
+            quality: (server['name'] ??
+                    server['quality'] ??
+                    (server['height'] == null ? 'auto' : '${server['height']}p'))
+                .toString(),
+            headers: _headersOf(server['headers']),
+            subtitles: _stringsOf(server['subtitles']),
+          ),
+        );
+      }
+    }
+
+    if (streams.isEmpty) {
+      final url = (result['url'] ?? result['file'] ?? '').toString();
+      if (url.isNotEmpty) {
+        streams.add(
+          StreamSource(
+            url: url,
+            type: _typeOf(result['streamType'] ?? result['type'], url),
+            quality: (result['quality'] ?? 'auto').toString(),
+            headers: _headersOf(result['headers']),
+          ),
+        );
+      }
+    }
+
+    return streams;
+  }
+
+  // ── helpers ────────────────────────────────────────────────────────────────
+
+  Future<bool> _has(String function) async =>
+      _engine?.hasFunction(function) ?? false;
+
+  Future<Object?> _invoke(String function, List<Object?> args) async {
+    final engine = _engine;
+    if (engine == null) {
+      throw ModuleRuntimeException('No module is loaded.');
+    }
+    final text = await engine.call(function, args);
+    if (text.isEmpty) return null;
+    try {
+      return jsonDecode(text);
+    } catch (_) {
+      throw ModuleRuntimeException('$function() returned something that is not JSON.');
+    }
+  }
+
+  void _rethrowUnlessEmpty(ModuleRuntimeException error, List<MediaItem> found) {
+    if (found.isEmpty) throw error;
+  }
+
+  /// Pulls items out of whatever nesting the module used: a bare list, a
+  /// `{items: []}` object, or `{sections: [{items: []}]}` for discovery.
+  void _collect(Object? value, List<MediaItem> into) {
+    if (value is List) {
+      for (final entry in value) {
+        _collect(entry, into);
+      }
+      return;
+    }
+    if (value is Map) {
+      final map = Map<String, dynamic>.from(value);
+      final items = map['items'] ?? map['results'];
+      if (items is List) {
+        for (final entry in items) {
+          final item = _item(entry);
+          if (item != null) into.add(item);
+        }
+        return;
+      }
+      if (map['sections'] != null) {
+        _collect(map['sections'], into);
+        return;
+      }
+      // A single item object handed back on its own.
+      final item = _item(map);
+      if (item != null) into.add(item);
+    }
+  }
+
+  MediaItem? _item(Object? value) {
+    if (value is! Map) return null;
+    final map = Map<String, dynamic>.from(value);
+    final id = (map['href'] ?? map['url'] ?? map['id'] ?? map['link'] ?? '')
+        .toString();
+    final title = (map['title'] ?? map['name'] ?? '').toString().trim();
+    if (id.isEmpty && title.isEmpty) return null;
+    return MediaItem(
+      id: id.isEmpty ? title : id,
+      title: title.isEmpty ? id : title,
+      subtitle: map['subtitle']?.toString() ??
+          map['year']?.toString() ??
+          map['type']?.toString(),
+      poster: map['image']?.toString() ?? map['poster']?.toString(),
+      payload: map,
+    );
+  }
+
+  List<Object?> _list(Object? value) => value is List ? value : const [];
+
+  List<MediaItem> _unique(List<MediaItem> items) {
+    final seen = <String>{};
+    return [
+      for (final item in items)
+        if (seen.add(item.id)) item,
+    ];
+  }
+
+  String _hrefOf(MediaItem item) {
+    final href = item.payload['href'] ?? item.payload['url'];
+    final text = href?.toString() ?? '';
+    return text.isNotEmpty ? text : item.id;
+  }
+
+  String _typeOf(Object? declared, String url) {
+    final type = declared?.toString().toLowerCase() ?? '';
+    if (type == 'hls' || type == 'mp4') return type;
+    return url.contains('.m3u8') ? 'hls' : 'mp4';
+  }
+
+  Map<String, String> _headersOf(Object? raw) {
+    if (raw is! Map) return const {};
+    return {
+      for (final entry in raw.entries)
+        if (entry.value != null) entry.key.toString(): entry.value.toString(),
+    };
+  }
+
+  List<String> _stringsOf(Object? raw) {
+    if (raw is! List) return const [];
+    return [for (final entry in raw) entry.toString()];
+  }
+
+  String _entryPoint(Map<String, dynamic> manifest) {
+    final config = manifest['config'];
+    if (config is Map) {
+      final runtime = config['runtime'];
+      if (runtime is Map) {
+        final entry = runtime['entry']?.toString().trim() ?? '';
+        if (entry.isNotEmpty) return entry;
+      }
+    }
+    return 'index.js';
+  }
+}
