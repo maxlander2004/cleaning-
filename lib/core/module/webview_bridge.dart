@@ -1,0 +1,371 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
+import 'package:webview_flutter/webview_flutter.dart';
+
+import 'module_runtime.dart';
+
+/// Runs a Contract V4 module script inside the Android WebView.
+///
+/// The module is plain JavaScript. It talks to the app through exactly two
+/// channels:
+///
+/// * `fetchv2(url, headers, method, body)` — a promise the host settles from
+///   Dart, so the request carries real mobile headers (User-Agent, Referer)
+///   that a browser `fetch` is not allowed to set.
+/// * the globals it assigns on `globalThis`: `searchResults`, `extractDetails`,
+///   `extractEpisodes`, `extractStreamUrl`, `discoveryHome`, `discoveryFeed`.
+///
+/// Nothing here executes remote code on the Dart side: the script only ever
+/// returns JSON.
+class WebviewJsEngine {
+  WebviewJsEngine({Dio? dio})
+      : _dio = dio ??
+            Dio(
+              BaseOptions(
+                connectTimeout: const Duration(seconds: 20),
+                receiveTimeout: const Duration(seconds: 45),
+                followRedirects: true,
+                headers: const {'User-Agent': 'SynthetiqPlayer/0.2'},
+              ),
+            );
+
+  static const String channelName = 'SynthetiqHost';
+  static const Duration _pageTimeout = Duration(seconds: 20);
+  static const Duration _callTimeout = Duration(seconds: 120);
+  static const int _maxBodyLength = 4 * 1024 * 1024;
+
+  final Dio _dio;
+  final Map<String, Completer<String>> _calls = {};
+  final StreamController<String> _logs = StreamController<String>.broadcast();
+  final Completer<void> _pageReady = Completer<void>();
+
+  WebViewController? _controller;
+  var _seq = 0;
+  var _started = false;
+
+  /// Anything the module logged. Kept for the Modules screen so a failing
+  /// module says why instead of just returning nothing.
+  Stream<String> get logs => _logs.stream;
+
+  Future<void> start() async {
+    if (_started) {
+      await _pageReady.future;
+      return;
+    }
+    _started = true;
+    final controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..addJavaScriptChannel(channelName, onMessageReceived: _onMessage)
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onPageFinished: (_) {
+            if (!_pageReady.isCompleted) _pageReady.complete();
+          },
+          onWebResourceError: (error) {
+            if (!_pageReady.isCompleted) {
+              _pageReady.completeError(
+                ModuleRuntimeException('The WebView could not start: ${error.description}'),
+              );
+            }
+          },
+        ),
+      );
+    _controller = controller;
+    try {
+      await controller.loadHtmlString(
+        _shellHtml,
+        baseUrl: 'https://module.synthetiq.invalid/',
+      );
+      await _pageReady.future.timeout(_pageTimeout);
+    } on TimeoutException {
+      throw ModuleRuntimeException('The WebView did not finish starting.');
+    }
+  }
+
+  /// Injects the module's index.js. A syntax error inside it would otherwise
+  /// disappear, so the wrapper reports it through the log channel.
+  Future<void> loadScript(String source) async {
+    final controller = _controller;
+    if (controller == null) {
+      throw ModuleRuntimeException('The WebView is not running.');
+    }
+    final wrapped = StringBuffer()
+      ..writeln('try {')
+      ..writeln(source)
+      ..writeln('} catch (e) { window.__hostPost("log", {message: "module load error: " + String((e && e.message) || e)}); }');
+    await controller.runJavaScript(wrapped.toString());
+  }
+
+  Future<bool> hasFunction(String name) async {
+    final controller = _controller;
+    if (controller == null) return false;
+    final result = await controller.runJavaScriptReturningResult(
+      'typeof globalThis[${jsonEncode(name)}]',
+    );
+    return result.toString().contains('function');
+  }
+
+  /// Calls one of the module's exported functions and returns its JSON text.
+  Future<String> call(String function, [List<Object?> args = const []]) async {
+    await start();
+    final controller = _controller;
+    if (controller == null) {
+      throw ModuleRuntimeException('The WebView is not running.');
+    }
+    final id = 'c${++_seq}';
+    final completer = Completer<String>();
+    _calls[id] = completer;
+    await controller.runJavaScript(
+      'window.__callModule(${jsonEncode(id)}, ${jsonEncode(function)}, '
+      '${jsonEncode(jsonEncode(args))})',
+    );
+    try {
+      return await completer.future.timeout(_callTimeout);
+    } on TimeoutException {
+      throw ModuleRuntimeException(
+        '$function() did not answer within two minutes; the module is probably '
+        'waiting on a request that will never finish.',
+      );
+    } finally {
+      _calls.remove(id);
+    }
+  }
+
+  void _onMessage(JavaScriptMessage message) {
+    final Map<String, dynamic> payload;
+    try {
+      final decoded = jsonDecode(message.message);
+      if (decoded is! Map) return;
+      payload = Map<String, dynamic>.from(decoded);
+    } catch (_) {
+      return;
+    }
+
+    final kind = payload['kind']?.toString();
+    if (kind == 'call') {
+      final id = payload['id']?.toString();
+      final completer = id == null ? null : _calls[id];
+      if (completer == null || completer.isCompleted) return;
+      if (payload['ok'] == true) {
+        completer.complete(payload['data']?.toString() ?? 'null');
+      } else {
+        completer.completeError(
+          ModuleRuntimeException(
+            payload['error']?.toString() ?? 'The module threw an error.',
+          ),
+        );
+      }
+      return;
+    }
+    if (kind == 'fetch') {
+      unawaited(_serveFetch(payload));
+      return;
+    }
+    if (kind == 'log') {
+      final text = payload['message']?.toString();
+      if (text != null && text.isNotEmpty) _logs.add(text);
+    }
+  }
+
+  /// Performs one request for the module and hands the response back into the
+  /// page. Headers the module sets are honoured; forbidden browser headers are
+  /// not a problem because this side is not a browser.
+  Future<void> _serveFetch(Map<String, dynamic> payload) async {
+    final id = payload['id']?.toString();
+    final controller = _controller;
+    if (id == null || controller == null) return;
+
+    Object result;
+    try {
+      final url = payload['url']?.toString() ?? '';
+      if (url.isEmpty) {
+        throw ModuleRuntimeException('The module asked for an empty URL.');
+      }
+      final headers = <String, String>{};
+      final rawHeaders = payload['headers'];
+      if (rawHeaders is Map) {
+        for (final entry in rawHeaders.entries) {
+          final key = entry.key.toString();
+          final value = entry.value?.toString() ?? '';
+          if (key.isEmpty || value.isEmpty) continue;
+          final lower = key.toLowerCase();
+          if (lower == 'host' || lower == 'content-length' || lower == 'connection') {
+            continue;
+          }
+          headers[key] = value;
+        }
+      }
+      final method = (payload['method']?.toString() ?? 'GET').toUpperCase();
+      final body = payload['body']?.toString();
+      final response = await _dio.request<String>(
+        url,
+        data: (method == 'GET' || method == 'HEAD') ? null : body,
+        options: Options(
+          method: method,
+          headers: headers,
+          responseType: ResponseType.plain,
+          followRedirects: true,
+          receiveDataWhenStatusError: true,
+          validateStatus: (_) => true,
+        ),
+      );
+      final text = response.data ?? '';
+      final status = response.statusCode ?? 0;
+      final bodyText =
+          text.length > _maxBodyLength ? text.substring(0, _maxBodyLength) : text;
+      final result_ = <String, dynamic>{
+        'ok': status >= 200 && status < 400,
+        'status': status,
+        'body': bodyText,
+        'contentType': response.headers.value(Headers.contentTypeHeader) ?? '',
+        'headers': <String, String>{
+          for (final entry in response.headers.map.entries)
+            entry.key.toLowerCase(): entry.value.join(', '),
+        },
+      };
+      final trimmed = bodyText.trimLeft();
+      if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+        try {
+          result_['json'] = jsonDecode(bodyText);
+        } catch (_) {
+          // Not JSON after all: the module reads body instead.
+        }
+      }
+      result = result_;
+    } catch (error) {
+      result = <String, dynamic>{'__error': error.toString()};
+    }
+
+    await controller.runJavaScript(
+      'window.__resolveFetch(${jsonEncode(id)}, ${jsonEncode(jsonEncode(result))})',
+    );
+  }
+
+  Future<void> dispose() async {
+    for (final completer in _calls.values) {
+      if (!completer.isCompleted) {
+        completer.completeError(ModuleRuntimeException('The module was unloaded.'));
+      }
+    }
+    _calls.clear();
+    _controller = null;
+    if (!_logs.isClosed) await _logs.close();
+  }
+
+  /// A blank page plus the bridge. `module.exports` is left alone so modules
+  /// that guard on it keep working, and every global goes through `window` so
+  /// the module's own IIFE scope cannot shadow them.
+  static const String _shellHtml = r'''
+<!doctype html>
+<html>
+<head><meta charset="utf-8"></head>
+<body>
+<script>
+(function () {
+  var pending = {};
+  var seq = 0;
+
+  function post(kind, extra) {
+    try {
+      var body = { kind: kind };
+      if (extra) for (var k in extra) body[k] = extra[k];
+      window.SynthetiqHost.postMessage(JSON.stringify(body));
+    } catch (_) {}
+  }
+
+  window.__hostPost = post;
+
+  window.__resolveFetch = function (id, text) {
+    var done = pending[id];
+    if (!done) return;
+    delete pending[id];
+    var parsed = null;
+    try { parsed = JSON.parse(text); } catch (_) { parsed = null; }
+    if (parsed && parsed.__error) {
+      done({ ok: false, status: 0, body: '', json: null, contentType: '', headers: {}, error: String(parsed.__error) });
+      return;
+    }
+    done({
+      ok: !!parsed.ok,
+      status: Number(parsed.status) || 0,
+      body: parsed.body == null ? '' : String(parsed.body),
+      json: parsed.json === undefined ? null : parsed.json,
+      contentType: parsed.contentType || '',
+      headers: parsed.headers || {}
+    });
+  };
+
+  window.fetchv2 = function (url, headers, method, body) {
+    return new Promise(function (resolve) {
+      var id = 'f' + (++seq);
+      pending[id] = resolve;
+      post('fetch', {
+        id: id,
+        url: String(url),
+        headers: headers || {},
+        method: method || 'GET',
+        body: body == null ? null : String(body)
+      });
+    });
+  };
+
+  window.fetchv3 = window.fetchv2;
+
+  window.fetch = function (url, options) {
+    var cfg = options || {};
+    return window.fetchv2(
+      typeof url === 'string' ? url : String(url),
+      cfg.headers || {},
+      cfg.method || 'GET',
+      cfg.body == null ? null : String(cfg.body)
+    ).then(function (res) {
+      return {
+        ok: res.ok,
+        status: res.status,
+        headers: res.headers || {},
+        text: function () { return Promise.resolve(res.body); },
+        json: function () {
+          try { return Promise.resolve(JSON.parse(res.body)); }
+          catch (e) { return Promise.reject(e); }
+        }
+      };
+    });
+  };
+
+  window.__callModule = async function (callId, fn, argsJson) {
+    try {
+      var target = globalThis[fn];
+      if (typeof target !== 'function') {
+        throw new Error('The module does not export ' + fn + '()');
+      }
+      var args = argsJson ? JSON.parse(argsJson) : [];
+      var value = await target.apply(null, args);
+      post('call', { id: callId, ok: true, data: JSON.stringify(value === undefined ? null : value) });
+    } catch (e) {
+      post('call', { id: callId, ok: false, error: String((e && e.message) || e) });
+    }
+  };
+
+  var originalLog = console.log ? console.log.bind(console) : function () {};
+  console.log = function () {
+    var parts = [];
+    for (var i = 0; i < arguments.length; i++) {
+      var value = arguments[i];
+      if (typeof value === 'string') { parts.push(value); continue; }
+      try { parts.push(JSON.stringify(value)); } catch (_) { parts.push(String(value)); }
+    }
+    post('log', { message: parts.join(' ') });
+    try { originalLog.apply(console, arguments); } catch (_) {}
+  };
+
+  window.onerror = function (message) {
+    post('log', { message: 'uncaught: ' + String(message) });
+  };
+})();
+</script>
+</body>
+</html>
+''';
+}
