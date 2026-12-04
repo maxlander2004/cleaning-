@@ -9,7 +9,7 @@ import 'ui/shell.dart';
 /// have both changed shape across recent Flutter releases, and this source has
 /// never been analyzed on a real SDK; stable APIs only.
 class SynthraApp extends StatelessWidget {
-  const SynthetiqApp({super.key});
+  const SynthraApp({super.key});
 
   static const Color _violet = Color(0xFF7C6CF0);
   static const Color _teal = Color(0xFF39D2A4);
