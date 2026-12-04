@@ -1,0 +1,217 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../core/app_state.dart';
+import '../core/update/update_checker.dart';
+import 'widgets.dart';
+
+class SettingsScreen extends StatelessWidget {
+  const SettingsScreen({super.key});
+
+  Future<void> _edit(
+    BuildContext context,
+    String title,
+    String current,
+    Future<void> Function(String value) onSave,
+  ) async {
+    final controller = TextEditingController(text: current);
+    final value = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: 'https://github.com/…'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(controller.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (value == null || value.isEmpty) return;
+    await onSave(value);
+  }
+
+  Future<void> _checkUpdate(BuildContext context) async {
+    final state = context.read<AppState>();
+    final info = await state.checkForUpdate();
+    if (!context.mounted) return;
+    if (info == null) {
+      showSnack(context, 'No newer build published.');
+      return;
+    }
+
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Update to ${info.version}?'),
+        content: SingleChildScrollView(
+          child: Text(
+            info.changelog.isEmpty
+                ? 'A newer build is published.'
+                : info.changelog.map((e) => '•  $e').join('\n'),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Later'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Download'),
+          ),
+        ],
+      ),
+    );
+    if (go != true || !context.mounted) return;
+
+    try {
+      showSnack(context, 'Downloading the update…');
+      final file = await UpdateChecker(checkUrl: state.updateUrl).download(info);
+      if (!context.mounted) return;
+      showSnack(
+        context,
+        'Saved to ${file.path}. Open it to install; this build does not launch '
+        'the package installer itself.',
+      );
+    } on Object catch (error) {
+      if (!context.mounted) return;
+      showSnack(context, error.toString());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Settings')),
+      body: ListView(
+        children: [
+          const SectionHeader('Catalogue'),
+          ListTile(
+            title: const Text('Module repository'),
+            subtitle: Text(
+              state.repositoryUrl,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: const Icon(Icons.edit_outlined),
+            onTap: () => _edit(
+              context,
+              'Module repository',
+              state.repositoryUrl,
+              (value) async {
+                await state.setSetting('repositoryUrl', value);
+                await state.refreshCatalogue();
+              },
+            ),
+          ),
+          ListTile(
+            title: const Text('Reload catalogue'),
+            subtitle: Text(
+              state.snapshot == null
+                  ? 'Not loaded'
+                  : '${state.snapshot!.modules.length} modules, '
+                      '${state.snapshot!.warnings.length} warnings',
+            ),
+            trailing: state.loadingCatalogue
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.refresh),
+            onTap: state.loadingCatalogue ? null : state.refreshCatalogue,
+          ),
+          const Divider(),
+          const SectionHeader('Modules'),
+          SwitchListTile(
+            title: const Text('Allow incompatible modules'),
+            subtitle: const Text(
+              'Install modules that ask for a newer app version than this '
+              'build. They are written for a runtime this app does not have.',
+            ),
+            value: state.allowIncompatible,
+            onChanged: (value) =>
+                state.setSetting('allowIncompatible', value ? '1' : '0'),
+          ),
+          const Divider(),
+          const SectionHeader('Downloads'),
+          SwitchListTile(
+            title: const Text('Queue on Wi-Fi only'),
+            subtitle: const Text(
+              'Remembered as a preference. The queue does not yet inspect the '
+              'active connection before starting.',
+            ),
+            value: state.wifiOnly,
+            onChanged: (value) => state.setSetting('wifiOnly', value ? '1' : '0'),
+          ),
+          ListTile(
+            title: const Text('Delete orphaned files'),
+            subtitle: const Text(
+              'Removes files in the download folder that no queue row points at.',
+            ),
+            trailing: const Icon(Icons.cleaning_services_outlined),
+            onTap: () async {
+              final removed = await state.pruneDownloads();
+              if (!context.mounted) return;
+              showSnack(context, 'Removed $removed file(s).');
+            },
+          ),
+          const Divider(),
+          const SectionHeader('Updates'),
+          ListTile(
+            title: const Text('Update manifest'),
+            subtitle: Text(
+              state.updateUrl,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: const Icon(Icons.edit_outlined),
+            onTap: () => _edit(
+              context,
+              'Update manifest URL',
+              state.updateUrl,
+              (value) => state.setSetting('updateUrl', value),
+            ),
+          ),
+          ListTile(
+            title: const Text('Check for updates'),
+            subtitle: Text('This build: ${state.appVersion}'),
+            trailing: const Icon(Icons.system_update_alt),
+            onTap: () => _checkUpdate(context),
+          ),
+          const Divider(),
+          const SectionHeader('About'),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: Text(
+              'Synthetiq Player is a client for a module catalogue. It ships no '
+              'media and hosts nothing.\n\n'
+              'Installed modules are third-party code. This build verifies a '
+              'package against its published SHA-256, which proves the download '
+              'matches the catalogue - not who published it.\n\n'
+              'Running a module also depends on Contract V4, which is not '
+              'documented publicly. See docs/CONTRACT-V4.md in the repository.',
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.5,
+                color: Colors.white54,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
