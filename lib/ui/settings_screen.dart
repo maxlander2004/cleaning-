@@ -137,8 +137,19 @@ class SettingsScreen extends StatelessWidget {
             onTap: state.loadingCatalogue ? null : state.refreshCatalogue,
           ),
           const Divider(),
-          const SectionHeader('Modules'),
-          const ModulesPanel(embedded: true),
+          const SectionHeader('Models'),
+          ListTile(
+            leading: const Icon(Icons.extension_outlined),
+            title: const Text('Install models'),
+            subtitle: const Text(
+              'Browse the catalogue and tap a model to install it. '
+              'Includes movies and anime TV shows.',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const ModulesScreen()),
+            ),
+          ),
           SwitchListTile(
             title: const Text('Allow incompatible modules'),
             subtitle: const Text(

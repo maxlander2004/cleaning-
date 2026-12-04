@@ -13,7 +13,7 @@ class ModulesScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Modules')),
+      appBar: AppBar(title: const Text('Models')),
       body: const ModulesPanel(),
     );
   }
