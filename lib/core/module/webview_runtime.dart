@@ -277,13 +277,29 @@ class ModuleWebViewRuntime implements ModuleRuntime {
       if (key.toLowerCase() == 'title' || key.toLowerCase() == 'name') continue;
       final value = entry.value;
       if (value is List) {
-        final items = <ContentItem>[];
-        for (final it in value) {
-          final m = _item(it);
-          if (m != null) items.add(contentFromMedia(m));
-        }
-        if (items.isNotEmpty) {
-          into.add(HomeSection(title: _titleize(key), items: items));
+        final looksLikeSections = value.isNotEmpty &&
+            value.first is Map &&
+            ((value.first as Map)['items'] != null ||
+                (value.first as Map)['results'] != null ||
+                (value.first as Map)['sections'] != null);
+        if (looksLikeSections) {
+          for (final entry in value) {
+            final section = _parseSection(entry);
+            if (section != null) {
+              into.add(section.title == 'Section'
+                  ? HomeSection(title: _titleize(key), items: section.items)
+                  : section);
+            }
+          }
+        } else {
+          final items = <ContentItem>[];
+          for (final it in value) {
+            final m = _item(it);
+            if (m != null) items.add(contentFromMedia(m));
+          }
+          if (items.isNotEmpty) {
+            into.add(HomeSection(title: _titleize(key), items: items));
+          }
         }
       } else if (value is Map) {
         final section = _parseSection(value);
