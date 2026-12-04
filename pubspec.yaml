@@ -1,7 +1,7 @@
 name: synthetiq_player
 description: Module-driven media player for the Synthetiq module catalogue.
 publish_to: 'none'
-version: 0.1.7+8
+version: 0.1.8+9
 
 environment:
   sdk: '>=3.4.0 <4.0.0'

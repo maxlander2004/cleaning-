@@ -1,10 +1,10 @@
 {
-  "version": "0.1.7",
-  "build": 8,
-  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.7/app-release.apk",
+  "version": "0.1.8",
+  "build": 9,
+  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.8/app-release.apk",
   "changelog": [
-    "Shows real download size (MB/GB) before and during download.",
-    "Shows where files are saved.",
-    "Resumable/pausable downloads with retry."
+    "Netflix-style home with hero and category rows.",
+    "Default download quality setting (480/720/1080/auto).",
+    "More reliable file-size detection for downloads."
   ]
 }
