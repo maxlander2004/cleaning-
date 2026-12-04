@@ -75,7 +75,10 @@ class ModuleWebViewRuntime implements ModuleRuntime {
       await engine.loadScript(source);
       if (!await engine.hasFunction('searchResults') &&
           !await engine.hasFunction('discoveryHome') &&
-          !await engine.hasFunction('extractDetails')) {
+          !await engine.hasFunction('extractDetails') &&
+          !await engine.hasFunction('home') &&
+          !await engine.hasFunction('getHome') &&
+          !await engine.hasFunction('extractHome')) {
         throw ModuleRuntimeException(
           '${module.name} loaded but exported none of the Contract V4 functions.',
         );
@@ -159,49 +162,19 @@ class ModuleWebViewRuntime implements ModuleRuntime {
   @override
   Future<List<HomeSection>> homeSections({int page = 1}) async {
     final result = <HomeSection>[];
+
     final homeFn = await _firstHomeFunction();
     if (homeFn != null) {
       try {
-        final raw = await _invoke(homeFn, const []);
-        if (raw is Map) {
-          final sections = raw['sections'];
-          if (sections is List) {
-            for (final entry in sections) {
-              if (entry is! Map) continue;
-              final map = Map<String, dynamic>.from(entry);
-              final title = (map['title'] ?? map['name'] ?? 'Section').toString();
-              final items = <ContentItem>[];
-              final rawItems = map['items'] ?? map['results'];
-              if (rawItems is List) {
-                for (final it in rawItems) {
-                  final m = _item(it);
-                  if (m != null) items.add(contentFromMedia(m));
-                }
-              }
-              if (items.isNotEmpty) {
-                result.add(HomeSection(title: title, items: items));
-              }
-            }
-          }
-        }
-        // Fallback: treat the whole payload as one section.
-        if (result.isEmpty) {
-          final collected = <MediaItem>[];
-          _collect(raw, collected);
-          if (collected.isNotEmpty) {
-            result.add(HomeSection(
-              title: 'Home',
-              items: collected.map(contentFromMedia).toList(growable: false),
-            ));
-          }
-        }
-      } on ModuleRuntimeException {
+        final raw = await _decode(await _invoke(homeFn, const []));
+        _parseHomePayload(raw, result);
+      } on Object {
         // Fall through to feed fallback below.
       }
     }
 
     if (result.isEmpty && await _has('discoveryFeed')) {
-      for (final feedId in const <String>['home', 'browse', 'popular', 'trending', 'latest']) {
+      for (final feedId in const <String>['home', 'browse', 'popular', 'trending', 'latest', '']) {
         try {
           final collected = <MediaItem>[];
           _collect(await _invoke('discoveryFeed', <Object?>[feedId, 1]), collected);
@@ -232,6 +205,125 @@ class ModuleWebViewRuntime implements ModuleRuntime {
       }
     }
     return result;
+  }
+
+  Object? _decode(Object? value) {
+    if (value is String) {
+      final trimmed = value.trim();
+      if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+        try {
+          return jsonDecode(trimmed);
+        } catch (_) {
+          return value;
+        }
+      }
+    }
+    return value;
+  }
+
+  void _parseHomePayload(Object? raw, List<HomeSection> into) {
+    if (raw == null) return;
+    if (raw is List) {
+      final hasSections = raw.any((e) =>
+          e is Map &&
+          (e['items'] != null || e['results'] != null || e['sections'] != null || e['data'] != null));
+      if (hasSections) {
+        for (final entry in raw) {
+          final section = _parseSection(entry);
+          if (section != null) into.add(section);
+        }
+        if (into.isNotEmpty) return;
+      }
+      final items = <ContentItem>[];
+      for (final entry in raw) {
+        final m = _item(entry);
+        if (m != null) items.add(contentFromMedia(m));
+      }
+      if (items.isNotEmpty) {
+        into.add(HomeSection(title: 'Home', items: items));
+      }
+      return;
+    }
+    if (raw is! Map) return;
+    final map = Map<String, dynamic>.from(raw);
+
+    // Explicit sections array.
+    final sections = map['sections'] ?? map['rows'] ?? map['groups'];
+    if (sections is List) {
+      for (final entry in sections) {
+        final section = _parseSection(entry);
+        if (section != null) into.add(section);
+      }
+      if (into.isNotEmpty) return;
+    }
+
+    // A single items/results list.
+    final directItems = map['items'] ?? map['results'] ?? map['data'] ?? map['list'];
+    if (directItems is List) {
+      final items = <ContentItem>[];
+      for (final it in directItems) {
+        final m = _item(it);
+        if (m != null) items.add(contentFromMedia(m));
+      }
+      if (items.isNotEmpty) {
+        into.add(HomeSection(title: (map['title'] ?? map['name'] ?? 'Home').toString(), items: items));
+        return;
+      }
+    }
+
+    // Otherwise, treat each list-valued (or section-like) entry as its own row.
+    for (final entry in map.entries) {
+      final key = entry.key.toString();
+      if (key.toLowerCase() == 'title' || key.toLowerCase() == 'name') continue;
+      final value = entry.value;
+      if (value is List) {
+        final items = <ContentItem>[];
+        for (final it in value) {
+          final m = _item(it);
+          if (m != null) items.add(contentFromMedia(m));
+        }
+        if (items.isNotEmpty) {
+          into.add(HomeSection(title: _titleize(key), items: items));
+        }
+      } else if (value is Map) {
+        final section = _parseSection(value);
+        if (section != null) {
+          // Prefer the key as title when the map had none.
+          into.add(section.title == 'Section' ? HomeSection(title: _titleize(key), items: section.items) : section);
+        }
+      }
+    }
+  }
+
+  HomeSection? _parseSection(Object? value) {
+    if (value is! Map) return null;
+    final map = Map<String, dynamic>.from(value);
+    final title = (map['title'] ?? map['name'] ?? map['label'] ?? map['heading'] ?? 'Section').toString();
+    final rawItems = map['items'] ?? map['results'] ?? map['data'] ?? map['list'] ?? map['entries'];
+    final items = <ContentItem>[];
+    if (rawItems is List) {
+      for (final it in rawItems) {
+        final m = _item(it);
+        if (m != null) items.add(contentFromMedia(m));
+      }
+    }
+    if (items.isEmpty) {
+      // Maybe the map itself is a single item.
+      final m = _item(map);
+      if (m != null) items.add(contentFromMedia(m));
+    }
+    if (items.isEmpty) return null;
+    return HomeSection(title: title, items: items);
+  }
+
+  String _titleize(String key) {
+    // Split camelCase / snake_case / kebab-case into words.
+    final spaced = key
+        .replaceAll('_', ' ')
+        .replaceAll('-', ' ')
+        .replaceAllMapped(RegExp(r'([a-z])([A-Z])'), (m) => '${m.group(1)} ${m.group(2)}');
+    final words = spaced.split(RegExp(r'\s+')).where((w) => w.isNotEmpty);
+    return words.map((w) => w[0].toUpperCase() + w.substring(1)).join(' ');
   }
 
   @override
@@ -280,15 +372,12 @@ class ModuleWebViewRuntime implements ModuleRuntime {
               index;
           episodes.add(
             Episode(
-              id: (episode['href'] ?? episode['url'] ?? episode['id'] ?? '')
-                  .toString(),
-              title: (episode['title'] ?? episode['name'] ?? 'Episode $number')
-                  .toString(),
+              id: (episode['href'] ?? episode['url'] ?? episode['id'] ?? '').toString(),
+              title: (episode['title'] ?? episode['name'] ?? 'Episode $number').toString(),
               number: number,
               season: (episode['season'] as num?)?.toInt() ?? 1,
               overview: episode['overview']?.toString(),
-              thumbnail:
-                  episode['image']?.toString() ?? episode['thumbnail']?.toString(),
+              thumbnail: episode['image']?.toString() ?? episode['thumbnail']?.toString(),
             ),
           );
         }
@@ -374,12 +463,9 @@ class ModuleWebViewRuntime implements ModuleRuntime {
     }
   }
 
-  void _rethrowUnlessEmpty(ModuleRuntimeException error, List<MediaItem> found) {
-    if (found.isEmpty) throw error;
-  }
-
   /// Pulls items out of whatever nesting the module used: a bare list, a
-  /// `{items: []}` object, or `{sections: [{items: []}]}` for discovery.
+  /// `{items: []}` object, or `{sections: [{items: []}]}` for discovery, or
+  /// any map whose values are lists of items.
   void _collect(Object? value, List<MediaItem> into) {
     if (value is List) {
       for (final entry in value) {
@@ -389,18 +475,34 @@ class ModuleWebViewRuntime implements ModuleRuntime {
     }
     if (value is Map) {
       final map = Map<String, dynamic>.from(value);
-      final items = map['items'] ?? map['results'];
-      if (items is List) {
-        for (final entry in items) {
-          final item = _item(entry);
-          if (item != null) into.add(item);
+      // Common item containers.
+      for (final key in const <String>['items', 'results', 'data', 'list', 'entries']) {
+        final v = map[key];
+        if (v is List) {
+          for (final entry in v) {
+            final item = _item(entry);
+            if (item != null) into.add(item);
+          }
+          return;
         }
-        return;
       }
-      if (map['sections'] != null) {
+      if (map['sections'] is List) {
         _collect(map['sections'], into);
         return;
       }
+      if (map['rows'] is List || map['groups'] is List) {
+        _collect(map['rows'] ?? map['groups'], into);
+        return;
+      }
+      // If none of the known containers exist, walk every value.
+      var walked = false;
+      for (final v in map.values) {
+        if (v is List || v is Map) {
+          _collect(v, into);
+          walked = true;
+        }
+      }
+      if (walked && into.isNotEmpty) return;
       // A single item object handed back on its own.
       final item = _item(map);
       if (item != null) into.add(item);
@@ -410,17 +512,30 @@ class ModuleWebViewRuntime implements ModuleRuntime {
   MediaItem? _item(Object? value) {
     if (value is! Map) return null;
     final map = Map<String, dynamic>.from(value);
-    final id = (map['href'] ?? map['url'] ?? map['id'] ?? map['link'] ?? '')
+    final id = (map['href'] ??
+            map['url'] ??
+            map['id'] ??
+            map['link'] ??
+            map['path'] ??
+            map['slug'] ??
+            '')
         .toString();
-    final title = (map['title'] ?? map['name'] ?? '').toString().trim();
+    final title = (map['title'] ?? map['name'] ?? map['label'] ?? map['heading'] ?? '')
+        .toString()
+        .trim();
+    if (id.isEmpty && title.isEmpty) return null;
+    // Avoid treating a section/container as an item when it has no identity.
     if (id.isEmpty && title.isEmpty) return null;
     return MediaItem(
       id: id.isEmpty ? title : id,
       title: title.isEmpty ? id : title,
-      subtitle: map['subtitle']?.toString() ??
-          map['year']?.toString() ??
-          map['type']?.toString(),
-      poster: map['image']?.toString() ?? map['poster']?.toString(),
+      subtitle: (map['subtitle'] ?? map['year'] ?? map['type'] ?? map['category'])?.toString(),
+      poster: (map['image'] ??
+              map['poster'] ??
+              map['thumbnail'] ??
+              map['cover'] ??
+              map['backdrop'])
+          ?.toString(),
       payload: map,
     );
   }

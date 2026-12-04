@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
+import '../core/db/app_database.dart';
+import '../core/models.dart';
 import '../core/plugin/plugin.dart';
 import '../core/plugin/plugin_manager.dart';
 import 'detail_screen.dart';
@@ -72,6 +74,30 @@ class _HomeScreenState extends State<HomeScreen> {
       _loading = false;
       _error = manager.error;
     });
+  }
+
+  void _openDetail(ContentItem item) {
+    final state = context.read<AppState>();
+    final manager = context.read<PluginManager>();
+    final activeId = manager.active?.id;
+    InstalledModule? module;
+    for (final m in state.installed) {
+      if (m.moduleId == activeId) {
+        module = m;
+        break;
+      }
+    }
+    if (module == null) return;
+    final media = MediaItem(
+      id: item.id,
+      title: item.title,
+      poster: item.poster,
+      subtitle: item.subtitle,
+      payload: <String, dynamic>{'href': item.id, 'title': item.title},
+    );
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => DetailScreen(module: module!, item: media)),
+    );
   }
 
   void _openSettings() {
@@ -174,7 +200,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       title: section.title,
                       items: section.items,
                       onOpenFull: () {},
-                      onItemTap: (item) {},
+                      onItemTap: _openDetail,
                     ),
                   ),
               ],
