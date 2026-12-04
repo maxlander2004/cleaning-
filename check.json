@@ -2,7 +2,7 @@
   "version": "0.1.3",
   "build": 4,
   "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.3/app-release.apk",
-  "sha256": "",
+  "sha256": "41ad3f43cdf6889fbb9bbd82be14f4463a365c23f66b752f59759f06d939fa58",
   "changelog": [
     "Fix empty home feed: the module WebView is now attached to the widget tree so its JavaScript runs.",
     "Home module switcher chip row.",
