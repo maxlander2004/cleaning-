@@ -15,11 +15,18 @@ import 'webview_bridge.dart';
 /// the manifest, injects the script once per module, and translates what comes
 /// back into [MediaItem], [MediaDetail] and [StreamSource].
 class ModuleWebViewRuntime implements ModuleRuntime {
-  ModuleWebViewRuntime();
+  ModuleWebViewRuntime() {
+    // Create the engine (and its WebView controller) up front so the host
+    // widget can attach it to the tree before start() runs.
+    _engine = WebviewJsEngine();
+  }
 
   WebviewJsEngine? _engine;
   InstalledModule? _module;
   Map<String, dynamic> _manifest = const {};
+
+  /// Exposed so the UI can attach the underlying WebView to the widget tree.
+  WebviewJsEngine? get engine => _engine;
 
   /// What the module logged, for the Modules screen.
   Stream<String>? get logs => _engine?.logs;
@@ -60,7 +67,8 @@ class ModuleWebViewRuntime implements ModuleRuntime {
     }
     final source = await entryFile.readAsString();
 
-    final engine = WebviewJsEngine();
+    final engine = _engine ?? WebviewJsEngine();
+    _engine = engine;
     try {
       await engine.start();
       await engine.loadScript(source);
