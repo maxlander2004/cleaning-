@@ -63,7 +63,7 @@ class _ModulesPanelState extends State<ModulesPanel> {
               const SizedBox(height: 8),
               Text(
                 'Published for app ${module.release.minAppVersion}, which is '
-                'the catalogue\\'s own numbering; this build is '
+                "the catalogue's own numbering; this build is "
                 '${state.appVersion}. What is checked is the module contract '
                 'inside the zip.',
                 style: const TextStyle(fontSize: 12, color: Colors.white54),
