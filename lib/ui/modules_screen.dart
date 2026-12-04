@@ -130,7 +130,7 @@ class _ModulesPanelState extends State<ModulesPanel> {
               Flexible(
                 child: SingleChildScrollView(
                   child: Text(
-                    contents.files.take(60).join('\\n'),
+                    contents.files.take(60).join('\n'),
                     style: const TextStyle(
                       fontSize: 11,
                       fontFamily: 'monospace',
@@ -175,13 +175,7 @@ class _ModulesPanelState extends State<ModulesPanel> {
     final installedIds = state.installedIds;
     final catalogue = state.browseable;
 
-    final list = ListView(
-      shrinkWrap: widget.embedded,
-      physics: widget.embedded
-          ? const NeverScrollableScrollPhysics()
-          : null,
-      padding: const EdgeInsets.only(bottom: 24),
-        children: [
+    final children = <Widget>[
           SectionHeader(
             'Catalogue',
             trailing: Text(
@@ -192,7 +186,7 @@ class _ModulesPanelState extends State<ModulesPanel> {
           if (snapshot.warnings.isNotEmpty)
             NoticeCard(
               title: '${snapshot.warnings.length} catalogue warnings',
-              body: snapshot.warnings.take(3).join('\\n\\n'),
+              body: snapshot.warnings.take(3).join('\n\n'),
             ),
           for (final module in catalogue)
             ListTile(
@@ -252,7 +246,7 @@ class _ModulesPanelState extends State<ModulesPanel> {
             padding: const EdgeInsets.fromLTRB(16, 22, 16, 8),
             child: Text(
               'Source: ${snapshot.repository.name} '
-              '(${snapshot.repositoryUrl})\\n'
+              '(${snapshot.repositoryUrl})\n'
               'Checksums come from SHA256SUMS. Signatures are present in the '
               'catalogue but cannot be verified: the public key is not '
               'published.',
@@ -263,10 +257,21 @@ class _ModulesPanelState extends State<ModulesPanel> {
               ),
             ),
           ),
-        ],
+    ];
+    if (widget.embedded) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children,
       );
-    if (widget.embedded) return list;
-    return RefreshIndicator(onRefresh: state.refreshCatalogue, child: list);
+    }
+    return RefreshIndicator(
+      onRefresh: state.refreshCatalogue,
+      child: ListView(
+        padding: const EdgeInsets.only(bottom: 24),
+        children: children,
+      ),
+    );
   }
 
   Widget _icon(String url) {
