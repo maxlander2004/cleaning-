@@ -1,0 +1,10 @@
+{
+  "version": "0.1.0",
+  "build": 1,
+  "apkUrl": "",
+  "sha256": "",
+  "changelog": [
+    "First draft: catalogue client, verified module install, download queue, libmpv player, update check.",
+    "Modules install but do not run: Contract V4 is undocumented. See docs/CONTRACT-V4.md."
+  ]
+}

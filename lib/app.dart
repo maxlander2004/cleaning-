@@ -4,6 +4,10 @@ import 'ui/shell.dart';
 
 /// Dark by default, with a small accent set borrowed from the catalogue icons:
 /// violet for actions, teal for "downloaded and local".
+///
+/// Kept deliberately plain. `CardTheme`/`CardThemeData` and `Color.withValues`
+/// have both changed shape across recent Flutter releases, and this source has
+/// never been analyzed on a real SDK; stable APIs only.
 class SynthetiqApp extends StatelessWidget {
   const SynthetiqApp({super.key});
 
@@ -39,18 +43,12 @@ class SynthetiqApp extends StatelessWidget {
         elevation: 0,
         centerTitle: false,
       ),
-      cardTheme: CardTheme(
-        color: _surface,
-        elevation: 0,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        clipBehavior: Clip.antiAlias,
+      dividerTheme: const DividerThemeData(
+        color: Color(0x14FFFFFF),
+        thickness: 1,
       ),
       snackBarTheme: const SnackBarThemeData(behavior: SnackBarBehavior.floating),
       listTileTheme: const ListTileThemeData(iconColor: Colors.white70),
-      dividerTheme: DividerThemeData(
-        color: Colors.white.withValues(alpha: 0.06),
-        thickness: 1,
-      ),
     );
   }
 }
