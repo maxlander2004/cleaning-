@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 
 import '../core/app_state.dart';
+import '../core/module/webview_runtime.dart';
 import 'browse_screen.dart';
 import 'downloads_screen.dart';
 import 'home_screen.dart';
@@ -58,14 +60,21 @@ class _ShellState extends State<Shell> {
           ),
         ],
       ),
-      body: IndexedStack(
-        index: _index,
-        children: const [
-          HomeScreen(),
-          BrowseScreen(),
-          LibraryScreen(),
-          DownloadsScreen(),
-          ModulesScreen(),
+      body: Stack(
+        children: [
+          IndexedStack(
+            index: _index,
+            children: const [
+              HomeScreen(),
+              BrowseScreen(),
+              LibraryScreen(),
+              DownloadsScreen(),
+              ModulesScreen(),
+            ],
+          ),
+          // Keep the active module's WebView attached to the tree: an
+          // unattached WebView never executes its JavaScript.
+          const _WebViewHost(),
         ],
       ),
       bottomNavigationBar: NavigationBar(
@@ -99,6 +108,30 @@ class _ShellState extends State<Shell> {
             label: 'Modules',
           ),
         ],
+      ),
+    );
+  }
+}
+
+
+class _WebViewHost extends StatelessWidget {
+  const _WebViewHost();
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    final runtime = state.currentRuntime;
+    WebViewController? controller;
+    if (runtime is ModuleWebViewRuntime) {
+      controller = runtime.engine?.controller;
+    }
+    if (controller == null) return const SizedBox.shrink();
+    return Offstage(
+      offstage: true,
+      child: SizedBox(
+        width: 10,
+        height: 10,
+        child: WebViewWidget(controller: controller),
       ),
     );
   }
