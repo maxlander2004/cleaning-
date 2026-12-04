@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -363,12 +364,49 @@ class AppState extends ChangeNotifier {
             onPressed: () => Navigator.of(context).pop('app'),
             child: const Text('App storage (private)\nHidden from your file manager'),
           ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.of(context).pop('custom'),
+            child: const Text('Custom folder...\nType a path you created yourself'),
+          ),
         ],
       ),
     );
     if (choice == null) return false;
     String value = '';
-    if (choice == 'external' && externalDir != null) {
+    if (choice == 'custom') {
+      final controller = TextEditingController(text: downloadDir);
+      final entered = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Custom download folder'),
+          content: TextField(
+            controller: controller,
+            decoration: const InputDecoration(
+              hintText: '/storage/emulated/0/MyDownloads',
+              helperText: 'Create the folder first, or enter a new path to create it.',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(controller.text),
+              child: const Text('Use'),
+            ),
+          ],
+        ),
+      );
+      if (entered == null || entered.trim().isEmpty) return false;
+      final dir = Directory(entered.trim());
+      try {
+        if (!await dir.exists()) await dir.create(recursive: true);
+      } catch (_) {
+        return false;
+      }
+      value = dir.path;
+    } else if (choice == 'external' && externalDir != null) {
       value = externalDir.path;
     } else if (choice == 'downloads' && publicDownloadsDir != null) {
       value = publicDownloadsDir.path;
