@@ -48,8 +48,8 @@ class _ModulesScreenState extends State<ModulesScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Published for app ${module.minAppVersion}, which is the '
-                'catalogue\'s own numbering; this build is '
+                'Published for app ${module.release.minAppVersion}, which is '
+                'the catalogue\'s own numbering; this build is '
                 '${state.appVersion}. What is checked is the module contract '
                 'inside the zip.',
                 style: const TextStyle(fontSize: 12, color: Colors.white54),
@@ -78,8 +78,7 @@ class _ModulesScreenState extends State<ModulesScreen> {
       if (!mounted) return;
       showSnack(
         context,
-        '${module.title} installed. Open Home and pick a module to browse.'
-        ,
+        '${module.title} installed. Open Home and pick a module to browse.',
       );
     } on Object catch (error) {
       if (!mounted) return;

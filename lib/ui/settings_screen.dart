@@ -138,8 +138,8 @@ class SettingsScreen extends StatelessWidget {
           SwitchListTile(
             title: const Text('Allow incompatible modules'),
             subtitle: const Text(
-              'Install modules that ask for a newer app version than this '
-              'build. They are written for a runtime this app does not have.',
+              'Install modules built for a newer contract than this build '
+              'hosts. They are written for a runtime this app does not have.',
             ),
             value: state.allowIncompatible,
             onChanged: (value) =>
