@@ -1,8 +1,9 @@
 {
-  "version": "0.1.9",
-  "build": 10,
-  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.9/app-release.apk",
+  "version": "0.1.10",
+  "build": 11,
+  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.10/app-release.apk",
   "changelog": [
+    "Renamed the app to Synthra.",
     "First-run download location chooser (Downloads folder or app storage).",
     "Home feed no longer blanks when one module fails.",
     "Download progress no longer shows a misleading 0 MB.",

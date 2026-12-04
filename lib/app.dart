@@ -8,7 +8,7 @@ import 'ui/shell.dart';
 /// Kept deliberately plain. `CardTheme`/`CardThemeData` and `Color.withValues`
 /// have both changed shape across recent Flutter releases, and this source has
 /// never been analyzed on a real SDK; stable APIs only.
-class SynthetiqApp extends StatelessWidget {
+class SynthraApp extends StatelessWidget {
   const SynthetiqApp({super.key});
 
   static const Color _violet = Color(0xFF7C6CF0);
@@ -18,7 +18,7 @@ class SynthetiqApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Synthetiq',
+      title: 'Synthra',
       debugShowCheckedModeBanner: false,
       themeMode: ThemeMode.dark,
       theme: _theme(),

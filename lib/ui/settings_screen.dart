@@ -233,7 +233,7 @@ class SettingsScreen extends StatelessWidget {
           const Padding(
             padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
             child: Text(
-              'Synthetiq Player is a client for a module catalogue. It ships no '
+              'Synthra is a client for a module catalogue. It ships no '
               'media and hosts nothing.\n\n'
               'Installed modules are third-party code. This build verifies a '
               'package against its published SHA-256, which proves the download '

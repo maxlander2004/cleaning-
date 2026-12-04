@@ -126,7 +126,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return EmptyState(
         icon: Icons.extension_outlined,
         title: 'No module installed',
-        body: 'Synthetiq ships no sources of its own. Open the Modules tab, '
+        body: 'Synthra ships no sources of its own. Open the Modules tab, '
             'install one from the catalogue, and Home will fill in from it.',
         action: FilledButton(
           onPressed: state.refreshCatalogue,

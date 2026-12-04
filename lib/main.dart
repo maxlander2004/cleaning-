@@ -27,7 +27,7 @@ Future<void> main() async {
   runApp(
     ChangeNotifierProvider.value(
       value: state,
-      child: const SynthetiqApp(),
+      child: const SynthraApp(),
     ),
   );
 }
