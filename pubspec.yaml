@@ -28,13 +28,15 @@ dependencies:
   media_kit_video: ^1.2.5
   media_kit_libs_video: ^1.0.5
 
-  # module runtime
-  flutter_js: ^0.8.2
-
   # misc
   package_info_plus: ^8.1.1
   url_launcher: ^6.3.1
   intl: ^0.19.0
+
+  # No JavaScript engine on purpose. flutter_js 0.8.7 still applies the Kotlin
+  # Gradle Plugin itself and fails :compileReleaseKotlin on Flutter 3.50, which
+  # breaks every Android build. Modules are binary-only and Contract V4 is
+  # undocumented, so there is nothing for an engine to run yet.
 
 dev_dependencies:
   flutter_test:

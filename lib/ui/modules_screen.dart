@@ -4,7 +4,7 @@ import 'package:provider/provider.dart';
 import '../core/app_state.dart';
 import '../core/db/app_database.dart';
 import '../core/models.dart';
-import '../core/module/quickjs_runtime.dart';
+import '../core/module/package_runtime.dart';
 import 'widgets.dart';
 
 class ModulesScreen extends StatefulWidget {
@@ -92,7 +92,7 @@ class _ModulesScreenState extends State<ModulesScreen> {
   }
 
   Future<void> _inspect(InstalledModule module) async {
-    final contents = await QuickJsModuleRuntime.inspect(module.installPath);
+    final contents = await ModulePackageRuntime.inspect(module.installPath);
     if (!mounted) return;
     await showDialog<void>(
       context: context,
@@ -112,16 +112,7 @@ class _ModulesScreenState extends State<ModulesScreen> {
               ),
               const SizedBox(height: 12),
               Text(
-                contents.hasNativeCode
-                    ? 'Contains native code (DEX/SO/JAR). No JavaScript engine '
-                        'can run this; it needs an Android host that loads it as '
-                        'code.'
-                    : contents.hasJavaScript
-                        ? 'Contains JavaScript. Whether it can run here depends '
-                            'on the entry point and the host API Contract V4 '
-                            'defines.'
-                        : 'No JavaScript and no native code found. The contract is '
-                            'unknown.',
+                contents.describe(module.name),
                 style: const TextStyle(fontSize: 13, height: 1.4),
               ),
               const SizedBox(height: 12),
@@ -223,7 +214,8 @@ class _ModulesScreenState extends State<ModulesScreen> {
                 leading: _icon(module.iconUrl),
                 title: Text(module.name),
                 subtitle: Text(
-                  'v${module.version}  ·  ${module.enabled ? 'enabled' : 'disabled'}',
+                  'v${module.version}  ·  '
+                  '${module.enabled ? 'enabled' : 'disabled'}',
                 ),
                 onTap: () => _inspect(module),
                 trailing: Row(
