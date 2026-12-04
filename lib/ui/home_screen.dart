@@ -20,7 +20,9 @@ class _HomeScreenState extends State<HomeScreen> {
   List<MediaItem> _items = const [];
   bool _loading = false;
   String? _error;
-  bool _showModuleStrip = false;
+  bool _showFloating = true;
+  double _lastOffset = 0;
+  final ScrollController _scrollController = ScrollController();
 
   InstalledModule? _resolveModule(AppState state) {
     final enabled = state.enabledModules;
@@ -83,7 +85,66 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    _scrollController.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    final offset = _scrollController.offset;
+    bool next = _showFloating;
+    if (offset <= 0) {
+      next = true;
+    } else if (offset > _lastOffset && offset > 80) {
+      next = false;
+    } else if (offset < _lastOffset) {
+      next = true;
+    }
+    if (next != _showFloating) setState(() => _showFloating = next);
+    _lastOffset = offset;
+  }
+
+  void _openModulePicker() {
+    final state = context.read<AppState>();
+    final enabled = state.enabledModules;
+    if (enabled.isEmpty) return;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF15161E),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (context) {
+        return SafeArea(
+          child: ListView.separated(
+            shrinkWrap: true,
+            itemCount: enabled.length,
+            separatorBuilder: (_, __) => const Divider(height: 1),
+            itemBuilder: (context, index) {
+              final m = enabled[index];
+              final selected = m.moduleId == _selectedModuleId;
+              return ListTile(
+                leading: Icon(
+                  selected ? Icons.check_circle : Icons.extension_outlined,
+                  color: selected ? const Color(0xFF39D2A4) : Colors.white54,
+                ),
+                title: Text(m.name),
+                subtitle: Text(m.version, style: const TextStyle(fontSize: 12)),
+                onTap: () {
+                  Navigator.of(context).pop();
+                  _selectModule(m.moduleId);
+                },
+              );
+            },
+          ),
+        );
+      },
+    );
   }
 
   @override
@@ -122,150 +183,139 @@ class _HomeScreenState extends State<HomeScreen> {
     final module = _resolveModule(state) ?? state.enabledModules.first;
     final enabled = state.enabledModules;
 
-    return RefreshIndicator(
-      onRefresh: _load,
-      child: ListView(
-        padding: const EdgeInsets.only(bottom: 24),
-        children: [
-          SectionHeader(
-            module.name,
-            trailing: Text(
-              module.version,
-              style: const TextStyle(color: Colors.white38, fontSize: 12),
-            ),
-          ),
-          if (_loading)
-            const Padding(
-              padding: EdgeInsets.all(40),
-              child: Center(child: CircularProgressIndicator()),
-            )
-          else if (_error != null)
-            NoticeCard(
-              title: 'This build cannot run ${module.name}',
-              body: _error!,
-            )
-          else if (_items.isEmpty)
-            const Padding(
-              padding: EdgeInsets.all(32),
-              child: Center(
-                child: Text(
-                  'The module returned nothing for its home feed. Try another '
-                  'module below, or pull to refresh.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.white54),
+    return Stack(
+      children: [
+        RefreshIndicator(
+          onRefresh: _load,
+          child: ListView(
+            controller: _scrollController,
+            padding: const EdgeInsets.only(bottom: 96),
+            children: [
+              SectionHeader(
+                module.name,
+                trailing: Text(
+                  module.version,
+                  style: const TextStyle(color: Colors.white38, fontSize: 12),
                 ),
               ),
-            )
-          else
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Wrap(
-                spacing: 10,
-                runSpacing: 14,
-                children: [
-                  for (final item in _items)
-                    PosterCard(
-                      title: item.title,
-                      subtitle: item.subtitle,
-                      imageUrl: item.poster,
-                      onTap: () => Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => DetailScreen(
-                            module: module,
-                            item: item,
+              if (_loading)
+                const Padding(
+                  padding: EdgeInsets.all(40),
+                  child: Center(child: CircularProgressIndicator()),
+                )
+              else if (_error != null)
+                NoticeCard(
+                  title: 'This build cannot run ${module.name}',
+                  body: _error!,
+                )
+              else if (_items.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.all(32),
+                  child: Center(
+                    child: Text(
+                      'The module returned nothing for its home feed. Try another '
+                      'module below, or pull to refresh.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.white54),
+                    ),
+                  ),
+                )
+              else
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Wrap(
+                    spacing: 10,
+                    runSpacing: 14,
+                    children: [
+                      for (final item in _items)
+                        PosterCard(
+                          title: item.title,
+                          subtitle: item.subtitle,
+                          imageUrl: item.poster,
+                          onTap: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => DetailScreen(
+                                module: module,
+                                item: item,
+                              ),
+                            ),
                           ),
                         ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          if (_items.isNotEmpty) ...[
-            SectionHeader(
-              'About this module',
-              trailing: IconButton(
-                tooltip: 'Reload',
-                onPressed: _load,
-                icon: const Icon(Icons.refresh, size: 18),
-              ),
-            ),
-            NoticeCard(
-              title: module.category,
-              body: 'Content comes from ${module.name}, not from this app. '
-                  'Synthetiq hosts nothing and cannot vouch for what a module '
-                  'returns.',
-            ),
-          ],
-          SectionHeader('Module'),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: InkWell(
-              onTap: () => setState(() => _showModuleStrip = !_showModuleStrip),
-              borderRadius: BorderRadius.circular(10),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                decoration: BoxDecoration(
+                    ],
+                  ),
+                ),
+              if (_items.isNotEmpty) ...[
+                SectionHeader(
+                  'About this module',
+                  trailing: IconButton(
+                    tooltip: 'Reload',
+                    onPressed: _load,
+                    icon: const Icon(Icons.refresh, size: 18),
+                  ),
+                ),
+                NoticeCard(
+                  title: module.category,
+                  body: 'Content comes from ${module.name}, not from this app. '
+                      'Synthetiq hosts nothing and cannot vouch for what a module '
+                      'returns.',
+                ),
+              ],
+            ],
+          ),
+        ),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 12,
+          child: AnimatedSlide(
+            duration: const Duration(milliseconds: 200),
+            offset: _showFloating ? Offset.zero : const Offset(0, 1.5),
+            child: AnimatedOpacity(
+              duration: const Duration(milliseconds: 200),
+              opacity: _showFloating ? 1 : 0,
+              child: Center(
+                child: Material(
                   color: const Color(0xFF15161E),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: const Color(0x22FFFFFF)),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.extension_outlined, size: 18, color: Colors.white70),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        module.name,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
+                  elevation: 6,
+                  borderRadius: BorderRadius.circular(24),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(24),
+                    onTap: _openModulePicker,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(24),
+                        border: Border.all(color: const Color(0x33FFFFFF)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.extension_outlined,
+                              size: 16, color: Colors.white70),
+                          const SizedBox(width: 8),
+                          Text(
+                            module.name,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w600,
+                              fontSize: 13,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          const Icon(Icons.unfold_more,
+                              size: 16, color: Colors.white54),
+                        ],
                       ),
                     ),
-                    Text(
-                      module.version,
-                      style: const TextStyle(color: Colors.white38, fontSize: 12),
-                    ),
-                    const SizedBox(width: 8),
-                    Icon(
-                      _showModuleStrip
-                          ? Icons.keyboard_arrow_down
-                          : Icons.keyboard_arrow_up,
-                      color: Colors.white54,
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),
           ),
-          if (_showModuleStrip)
-            SizedBox(
-              height: 52,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                itemCount: enabled.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 8),
-                itemBuilder: (context, index) {
-                  final m = enabled[index];
-                  final selected = m.moduleId == module.moduleId;
-                  return ChoiceChip(
-                    label: Text(m.name),
-                    selected: selected,
-                    onSelected: (_) {
-                      _selectModule(m.moduleId);
-                      setState(() => _showModuleStrip = false);
-                    },
-                  );
-                },
-              ),
-            ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: Text(
-              'Tap the box above to open the strip of installed modules.',
-              style: const TextStyle(fontSize: 11, color: Colors.white30),
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }

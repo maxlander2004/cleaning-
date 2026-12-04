@@ -313,20 +313,20 @@ class _DetailScreenState extends State<DetailScreen> {
           else ...[
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
                 children: [
                   FilledButton.icon(
                     onPressed: _busy ? null : () => _play(detail.episodes.first),
                     icon: const Icon(Icons.play_arrow),
                     label: const Text('Play first'),
                   ),
-                  const SizedBox(width: 10),
                   OutlinedButton.icon(
                     onPressed: _busy ? null : _downloadAll,
                     icon: const Icon(Icons.download_outlined),
                     label: const Text('Download all'),
                   ),
-                  const SizedBox(width: 10),
                   OutlinedButton.icon(
                     onPressed: () => setState(() {
                       _selectionMode = !_selectionMode;
@@ -341,7 +341,10 @@ class _DetailScreenState extends State<DetailScreen> {
             if (_selectionMode) ...[
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                child: Row(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     TextButton(
                       onPressed: () => setState(() {
@@ -359,7 +362,6 @@ class _DetailScreenState extends State<DetailScreen> {
                             : 'Select all',
                       ),
                     ),
-                    const Spacer(),
                     FilledButton.icon(
                       onPressed: _busy || _selectedEpisodes.isEmpty
                           ? null
