@@ -4,6 +4,7 @@ import 'package:path/path.dart' as p;
 
 import '../db/app_database.dart';
 import '../models.dart';
+import '../plugin/plugin.dart';
 import 'module_runtime.dart';
 
 /// What an installed package contains, summarised for humans.
