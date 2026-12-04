@@ -62,6 +62,28 @@ class DownloadService {
     if (source.url.isEmpty) {
       throw DownloadException('That source has no URL to download.');
     }
+
+    // Best-effort size lookup so the queue can show the real total (in MB)
+    // before the first byte is downloaded. HLS totals stay unknown (0).
+    var bytesTotal = 0;
+    if (!source.isHls) {
+      try {
+        final response = await _dio.head(
+          source.url,
+          options: Options(
+            headers: source.headers,
+            validateStatus: (status) => status != null && status < 500,
+          ),
+        );
+        bytesTotal = int.tryParse(
+              response.headers.value(Headers.contentLengthHeader) ?? '',
+            ) ??
+            0;
+      } on Object {
+        bytesTotal = 0;
+      }
+    }
+
     final id = await _db.enqueueDownload(DownloadEntry(
       key: itemKey,
       moduleId: moduleId,
@@ -69,6 +91,7 @@ class DownloadService {
       url: source.url,
       kind: source.isHls ? 'hls' : 'file',
       quality: source.quality,
+      bytesTotal: bytesTotal,
       headers: source.headers,
       createdAt: DateTime.now(),
     ));

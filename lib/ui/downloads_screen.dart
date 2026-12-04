@@ -25,7 +25,34 @@ class DownloadsScreen extends StatelessWidget {
       );
     }
 
-    return ListView.separated(
+    return Column(
+      children: [
+        FutureBuilder<String>(
+          future: state.downloads.downloadRoot().then((d) => d.path),
+          builder: (context, snapshot) {
+            final path = snapshot.data;
+            if (path == null) return const SizedBox.shrink();
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: Row(
+                children: [
+                  const Icon(Icons.folder_outlined, size: 16, color: Colors.white54),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Saved to: $path',
+                      style: const TextStyle(fontSize: 11, color: Colors.white38),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+        Expanded(
+          child: ListView.separated(
       padding: const EdgeInsets.symmetric(vertical: 8),
       itemCount: items.length,
       separatorBuilder: (_, __) => const Divider(height: 1, indent: 16),
@@ -78,6 +105,9 @@ class DownloadsScreen extends StatelessWidget {
           ),
         );
       },
+    ),
+        ),
+      ],
     );
   }
 
@@ -85,7 +115,8 @@ class DownloadsScreen extends StatelessWidget {
     switch (entry.status) {
       case 'done':
         return Text(
-          'Ready offline  ·  ${entry.quality}  ·  ${_megabytes(entry.bytesDone)}',
+          'Ready offline  ·  ${entry.quality}  ·  ${_megabytes(entry.bytesDone)}'
+          '${entry.localPath != null ? '\nSaved: ${entry.localPath}' : ''}',
           style: const TextStyle(color: Color(0xFF39D2A4), fontSize: 12),
         );
       case 'failed':
@@ -106,7 +137,7 @@ class DownloadsScreen extends StatelessWidget {
             const SizedBox(height: 4),
             Text(
               '${entry.status}  ·  ${entry.quality}  ·  ${_megabytes(entry.bytesDone)}'
-              '${entry.bytesTotal > 0 ? ' / ${_megabytes(entry.bytesTotal)}' : ''}',
+              '${entry.bytesTotal > 0 ? ' / ${_megabytes(entry.bytesTotal)}' : '  (size unknown)'}',
               style: const TextStyle(fontSize: 11, color: Colors.white38),
             ),
           ],
@@ -118,8 +149,8 @@ class DownloadsScreen extends StatelessWidget {
     if (bytes <= 0) return '0 MB';
     final mb = bytes / (1024 * 1024);
     return mb >= 1024
-        ? '${(mb / 1024).toStringAsFixed(1)} GB'
-        : '${mb.toStringAsFixed(0)} MB';
+        ? '${(mb / 1024).toStringAsFixed(2)} GB'
+        : (mb >= 10 ? '${mb.toStringAsFixed(0)} MB' : '${mb.toStringAsFixed(1)} MB');
   }
 
   InstalledModule? _moduleFor(AppState state, String moduleId) {

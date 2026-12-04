@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -88,6 +89,33 @@ class _DetailScreenState extends State<DetailScreen> {
     }
   }
 
+  Future<int?> _contentLength(StreamSource source) async {
+    if (source.isHls) return null;
+    try {
+      final dio = Dio();
+      final response = await dio.head(
+        source.url,
+        options: Options(
+          headers: source.headers,
+          validateStatus: (status) => status != null && status < 500,
+        ),
+      );
+      return int.tryParse(
+        response.headers.value(Headers.contentLengthHeader) ?? '',
+      );
+    } on Object {
+      return null;
+    }
+  }
+
+  String _megabytes(int bytes) {
+    if (bytes <= 0) return '0 MB';
+    final mb = bytes / (1024 * 1024);
+    return mb >= 1024
+        ? '${(mb / 1024).toStringAsFixed(2)} GB'
+        : '${mb.toStringAsFixed(0)} MB';
+  }
+
   Future<StreamSource?> _pickSource(List<StreamSource> sources) {
     return showModalBottomSheet<StreamSource>(
       context: context,
@@ -97,13 +125,26 @@ class _DetailScreenState extends State<DetailScreen> {
         itemCount: sources.length,
         itemBuilder: (context, index) {
           final source = sources[index];
-          return ListTile(
-            leading: Icon(
-              source.isHls ? Icons.hd_outlined : Icons.movie_outlined,
-            ),
-            title: Text(source.quality.isEmpty ? 'auto' : source.quality),
-            subtitle: Text(source.isHls ? 'HLS stream' : 'Direct file'),
-            onTap: () => Navigator.of(context).pop(source),
+          return FutureBuilder<int?>(
+            future: _contentLength(source),
+            builder: (context, snapshot) {
+              final size = snapshot.data;
+              final sizeText = source.isHls
+                  ? 'HLS stream'
+                  : size == null
+                      ? 'Unknown size'
+                      : _megabytes(size);
+              return ListTile(
+                leading: Icon(
+                  source.isHls ? Icons.hd_outlined : Icons.movie_outlined,
+                ),
+                title: Text(source.quality.isEmpty ? 'auto' : source.quality),
+                subtitle: Text(
+                  '${source.isHls ? 'HLS stream' : 'Direct file'}  ·  $sizeText',
+                ),
+                onTap: () => Navigator.of(context).pop(source),
+              );
+            },
           );
         },
       ),
