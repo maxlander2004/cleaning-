@@ -1,13 +1,11 @@
 {
-  "version": "0.1.4",
-  "build": 5,
-  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.4/app-release.apk",
+  "version": "0.1.5",
+  "build": 6,
+  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.5/app-release.apk",
   "changelog": [
-    "Compact module selector box on Home with a strip of installed modules.",
-    "Episodes grouped by season.",
-    "Per-episode download with quality selection and select/download selected.",
-    "Search across all installed modules.",
-    "Download quality and size shown.",
-    "In-app update check on startup."
+    "Resumable downloads: continue from where you stopped, even weeks later.",
+    "Pause and resume downloads.",
+    "Automatic retry with backoff on network failure.",
+    "Progress shows MB downloaded of total."
   ]
 }
