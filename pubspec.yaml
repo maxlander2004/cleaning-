@@ -18,3 +18,31 @@ dependencies:
   path: ^1.9.0
   path_provider: ^2.1.4
   archive: ^3.6.1
+  crypto: ^3.0.5
+
+  # storage
+  sqflite: ^2.3.3+1
+
+  # playback
+  media_kit: ^1.1.10
+  media_kit_video: ^1.2.5
+  media_kit_libs_video: ^1.0.5
+
+  # module runtime
+  # Android's own WebView runs the Contract V4 scripts; there is no native
+  # JavaScript build step and no plugin that applies the Kotlin Gradle Plugin
+  # itself (which is what broke flutter_js on Flutter 3.50).
+  webview_flutter: ^4.10.0
+
+  # misc
+  package_info_plus: ^8.1.1
+  url_launcher: ^6.3.1
+  intl: ^0.19.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
