@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:open_file/open_file.dart';
 import 'package:provider/provider.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../core/app_state.dart';
 import '../core/module/webview_runtime.dart';
+import '../core/update/update_checker.dart';
 import 'browse_screen.dart';
 import 'downloads_screen.dart';
 import 'home_screen.dart';
@@ -20,6 +22,55 @@ class Shell extends StatefulWidget {
 
 class _ShellState extends State<Shell> {
   int _index = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkUpdate());
+  }
+
+  Future<void> _checkUpdate() async {
+    final state = context.read<AppState>();
+    final info = await state.checkForUpdate();
+    if (!mounted || info == null) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Update to ${info.version}?'),
+        content: SingleChildScrollView(
+          child: Text(
+            info.changelog.isEmpty
+                ? 'A newer build is published.'
+                : info.changelog.map((e) => '•  $e').join('\n'),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Later'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              Navigator.of(context).pop();
+              try {
+                final file = await UpdateChecker(checkUrl: state.updateUrl)
+                    .download(info);
+                if (!context.mounted) return;
+                await OpenFile.open(file.path);
+              } on Object catch (error) {
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(error.toString())),
+                );
+              }
+            },
+            child: const Text('Download & install'),
+          ),
+        ],
+      ),
+    );
+  }
+
 
   static const List<String> _titles = [
     'Home',

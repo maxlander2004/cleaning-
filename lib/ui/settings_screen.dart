@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:open_file/open_file.dart';
 import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
@@ -78,10 +79,10 @@ class SettingsScreen extends StatelessWidget {
       showSnack(context, 'Downloading the update…');
       final file = await UpdateChecker(checkUrl: state.updateUrl).download(info);
       if (!context.mounted) return;
+      await OpenFile.open(file.path);
       showSnack(
         context,
-        'Saved to ${file.path}. Open it to install; this build does not launch '
-        'the package installer itself.',
+        'Downloaded. The system installer should open now.',
       );
     } on Object catch (error) {
       if (!context.mounted) return;

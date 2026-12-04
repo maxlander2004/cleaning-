@@ -1,11 +1,13 @@
 {
-  "version": "0.1.3",
-  "build": 4,
-  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.3/app-release.apk",
-  "sha256": "41ad3f43cdf6889fbb9bbd82be14f4463a365c23f66b752f59759f06d939fa58",
+  "version": "0.1.4",
+  "build": 5,
+  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.4/app-release.apk",
   "changelog": [
-    "Fix empty home feed: the module WebView is now attached to the widget tree so its JavaScript runs.",
-    "Home module switcher chip row.",
-    "Clearer messaging when a module returns nothing."
+    "Compact module selector box on Home with a strip of installed modules.",
+    "Episodes grouped by season.",
+    "Per-episode download with quality selection and select/download selected.",
+    "Search across all installed modules.",
+    "Download quality and size shown.",
+    "In-app update check on startup."
   ]
 }
