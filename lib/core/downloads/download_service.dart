@@ -17,6 +17,10 @@ class DownloadException implements Exception {
   String toString() => message;
 }
 
+class _PauseSignal implements Exception {}
+
+class _CancelSignal implements Exception {}
+
 /// A serial download queue.
 ///
 /// One item at a time on purpose: parallel segment grabs against the same host
@@ -35,6 +39,7 @@ class DownloadService {
   final AppDatabase _db;
   final Dio _dio;
   final Map<int, CancelToken> _tokens = {};
+  final Set<int> _paused = {};
   final StreamController<void> _changes = StreamController<void>.broadcast();
 
   bool _running = false;
@@ -93,6 +98,41 @@ class DownloadService {
 
   void cancel(int id) {
     _tokens[id]?.cancel('canceled by user');
+  }
+
+  /// Pauses an in-flight or queued download. The partial file is kept so the
+  /// download can be resumed later, even days afterwards.
+  Future<void> pause(int id) async {
+    if (id < 0) return;
+    _paused.add(id);
+    final token = _tokens[id];
+    if (token != null) {
+      token.cancel('paused by user');
+      return;
+    }
+    final entries = await _db.downloads();
+    for (final entry in entries) {
+      if (entry.id == id) {
+        await _db.updateDownload(entry.copyWith(status: 'paused'));
+        _changes.add(null);
+        break;
+      }
+    }
+  }
+
+  /// Resumes a paused or failed download from the partial file on disk.
+  Future<void> resume(int id) async {
+    if (id < 0) return;
+    _paused.remove(id);
+    final entries = await _db.downloads();
+    for (final entry in entries) {
+      if (entry.id == id) {
+        await _db.updateDownload(entry.copyWith(status: 'queued', error: ''));
+        _changes.add(null);
+        unawaited(_pump());
+        break;
+      }
+    }
   }
 
   Future<void> deleteDownload(DownloadEntry entry) async {
@@ -154,7 +194,14 @@ class DownloadService {
     try {
       final root = await downloadRoot();
       final target = File(p.join(root.path, _fileNameFor(entry)));
-      if (await target.exists()) await target.delete();
+
+      // Resume from a partial file instead of discarding it. This is what makes
+      // a download survive a dropped connection or a restart days later.
+      if (await target.exists()) {
+        current = current.copyWith(bytesDone: await target.length());
+        await _db.updateDownload(current);
+        _changes.add(null);
+      }
 
       Future<void> progress(int done, int total) async {
         if (total == current.bytesTotal &&
@@ -166,10 +213,29 @@ class DownloadService {
         _changes.add(null);
       }
 
-      if (entry.kind == 'hls') {
-        await _downloadHls(entry, target, token, progress);
-      } else {
-        await _downloadFile(entry, target, token, progress);
+      // Retry with backoff so a transient failure does not kill the item.
+      // Paused or canceled downloads are not retried.
+      var attempt = 0;
+      const maxAttempts = 6;
+      while (true) {
+        try {
+          if (entry.kind == 'hls') {
+            await _downloadHls(entry, target, token, progress);
+          } else {
+            await _downloadFile(entry, target, token, progress);
+          }
+          break;
+        } on Object catch (error) {
+          if (token.isCancelled) {
+            if (_paused.contains(id)) throw _PauseSignal();
+            throw _CancelSignal();
+          }
+          attempt++;
+          if (attempt >= maxAttempts) rethrow;
+          await Future<void>.delayed(
+            Duration(seconds: 2 * attempt > 30 ? 30 : 2 * attempt),
+          );
+        }
       }
 
       current = current.copyWith(
@@ -178,15 +244,21 @@ class DownloadService {
         bytesDone: await target.length(),
       );
       await _db.updateDownload(current);
+    } on _PauseSignal {
+      current = current.copyWith(status: 'paused', error: '');
+      await _db.updateDownload(current);
+    } on _CancelSignal {
+      current = current.copyWith(status: 'canceled', error: 'canceled');
+      await _db.updateDownload(current);
     } on Object catch (error) {
-      final canceled = token.isCancelled;
       current = current.copyWith(
-        status: canceled ? 'canceled' : 'failed',
-        error: canceled ? 'canceled' : _short(error),
+        status: 'failed',
+        error: _short(error),
       );
       await _db.updateDownload(current);
     } finally {
       _tokens.remove(id);
+      _paused.remove(id);
       _changes.add(null);
     }
   }

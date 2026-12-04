@@ -52,15 +52,28 @@ class DownloadsScreen extends StatelessWidget {
                     ),
                   )
               : null,
-          trailing: PopupMenuButton<String>(
-            onSelected: (value) async {
-              if (value == 'cancel') state.downloads.cancel(entry.id ?? -1);
-              if (value == 'delete') await state.deleteDownload(entry);
-            },
-            itemBuilder: (context) => [
+          trailing: Wrap(
+            spacing: 4,
+            children: [
               if (entry.status == 'running' || entry.status == 'queued')
-                const PopupMenuItem(value: 'cancel', child: Text('Cancel')),
-              const PopupMenuItem(value: 'delete', child: Text('Delete')),
+                IconButton(
+                  tooltip: 'Pause',
+                  icon: const Icon(Icons.pause_circle_outline),
+                  onPressed: () => state.pauseDownload(entry),
+                ),
+              if (entry.status == 'paused' ||
+                  entry.status == 'failed' ||
+                  entry.status == 'canceled')
+                IconButton(
+                  tooltip: 'Resume',
+                  icon: const Icon(Icons.play_circle_outline),
+                  onPressed: () => state.resumeDownload(entry),
+                ),
+              IconButton(
+                tooltip: 'Delete',
+                icon: const Icon(Icons.delete_outline),
+                onPressed: () => state.deleteDownload(entry),
+              ),
             ],
           ),
         );

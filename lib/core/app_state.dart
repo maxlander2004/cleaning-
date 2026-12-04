@@ -212,6 +212,20 @@ class AppState extends ChangeNotifier {
     await _reloadDownloads();
   }
 
+  Future<void> pauseDownload(DownloadEntry entry) async {
+    final id = entry.id;
+    if (id == null) return;
+    await downloads.pause(id);
+    await _reloadDownloads();
+  }
+
+  Future<void> resumeDownload(DownloadEntry entry) async {
+    final id = entry.id;
+    if (id == null) return;
+    await downloads.resume(id);
+    await _reloadDownloads();
+  }
+
   Future<int> pruneDownloads() async {
     final removed = await downloads.pruneOrphans();
     await _reloadDownloads();
