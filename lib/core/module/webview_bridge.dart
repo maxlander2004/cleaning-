@@ -29,7 +29,10 @@ class WebviewJsEngine {
                 followRedirects: true,
                 headers: const {'User-Agent': 'SynthetiqPlayer/0.2'},
               ),
-            );
+            ) {
+    _controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted);
+  }
 
   static const String channelName = 'SynthetiqHost';
   static const Duration _pageTimeout = Duration(seconds: 20);
@@ -45,6 +48,11 @@ class WebviewJsEngine {
   var _seq = 0;
   var _started = false;
 
+  /// Exposed so a [WebViewWidget] can be attached to the widget tree: an
+  /// unattached WebView never runs its JavaScript, which is what left the home
+  /// feed empty on device.
+  WebViewController? get controller => _controller;
+
   /// Anything the module logged. Kept for the Modules screen so a failing
   /// module says why instead of just returning nothing.
   Stream<String> get logs => _logs.stream;
@@ -55,7 +63,11 @@ class WebviewJsEngine {
       return;
     }
     _started = true;
-    final controller = WebViewController()
+    final controller = _controller;
+    if (controller == null) {
+      throw ModuleRuntimeException('The WebView is not running.');
+    }
+    controller
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..addJavaScriptChannel(channelName, onMessageReceived: _onMessage)
       ..setNavigationDelegate(
@@ -72,7 +84,6 @@ class WebviewJsEngine {
           },
         ),
       );
-    _controller = controller;
     try {
       await controller.loadHtmlString(
         _shellHtml,
