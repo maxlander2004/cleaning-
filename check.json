@@ -1,6 +1,6 @@
 {
-  "version": "0.1.15",
-  "build": 16,
+  "version": "0.1.16",
+  "build": 17,
   "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.10/app-release.apk",
   "changelog": [
     "Renamed the app to Synthra.",

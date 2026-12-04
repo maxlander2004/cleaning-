@@ -148,6 +148,20 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                 )
+              else if (!hasSections)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: EmptyState(
+                    icon: Icons.home_outlined,
+                    title: 'Nothing on Home yet',
+                    body: 'This module did not return a home feed. '
+                        'Try Search to browse its catalogue.',
+                    action: FilledButton(
+                      onPressed: _load,
+                      child: const Text('Retry'),
+                    ),
+                  ),
+                )
               else ...[
                 // Continue watching row (placeholder from library if any)
                 if (state.library.isNotEmpty)

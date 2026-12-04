@@ -100,39 +100,69 @@ class ModuleWebViewRuntime implements ModuleRuntime {
     _manifest = const {};
   }
 
+  static const List<String> _homeFunctions = <String>[
+    'discoveryHome',
+    'extractHome',
+    'home',
+    'getHome',
+  ];
+
+  Future<String?> _firstHomeFunction() async {
+    for (final name in _homeFunctions) {
+      if (await _has(name)) return name;
+    }
+    return null;
+  }
+
   @override
   Future<List<MediaItem>> home({int page = 1}) async {
-    final sections = <MediaItem>[];
+    final collected = <MediaItem>[];
 
-    if (await _has('discoveryHome')) {
+    final homeFn = await _firstHomeFunction();
+    if (homeFn != null) {
       try {
-        _collect(await _invoke('discoveryHome', const []), sections);
-      } on ModuleRuntimeException catch (error) {
-        _rethrowUnlessEmpty(error, sections);
+        _collect(await _invoke(homeFn, const []), collected);
+      } on Object {
+        // Fall through to the feed/search fallbacks below.
       }
     }
 
-    if (sections.isEmpty && await _has('discoveryFeed')) {
-      try {
-        _collect(await _invoke('discoveryFeed', const ['browse', 1]), sections);
-      } on ModuleRuntimeException catch (error) {
-        _rethrowUnlessEmpty(error, sections);
+    if (collected.isEmpty && await _has('discoveryFeed')) {
+      for (final feedId in const <String>[
+        'home',
+        'browse',
+        'popular',
+        'trending',
+        'latest',
+        '',
+      ]) {
+        try {
+          _collect(await _invoke('discoveryFeed', <Object?>[feedId, 1]), collected);
+          if (collected.isNotEmpty) break;
+        } on Object {
+          // Try the next feed id.
+        }
       }
     }
 
-    if (sections.isEmpty && await _has('searchResults')) {
-      _collect(await _invoke('searchResults', ['', 0]), sections);
+    if (collected.isEmpty && await _has('searchResults')) {
+      try {
+        _collect(await _invoke('searchResults', <Object?>['', page - 1]), collected);
+      } on Object {
+        // Module has no usable home feed; leave it empty.
+      }
     }
 
-    return _unique(sections).take(60).toList(growable: false);
+    return _unique(collected).take(60).toList(growable: false);
   }
 
   @override
   Future<List<HomeSection>> homeSections({int page = 1}) async {
     final result = <HomeSection>[];
-    if (await _has('discoveryHome')) {
+    final homeFn = await _firstHomeFunction();
+    if (homeFn != null) {
       try {
-        final raw = await _invoke('discoveryHome', const []);
+        final raw = await _invoke(homeFn, const []);
         if (raw is Map) {
           final sections = raw['sections'];
           if (sections is List) {
@@ -171,27 +201,34 @@ class ModuleWebViewRuntime implements ModuleRuntime {
     }
 
     if (result.isEmpty && await _has('discoveryFeed')) {
-      try {
-        final collected = <MediaItem>[];
-        _collect(await _invoke('discoveryFeed', const ['browse', 1]), collected);
-        if (collected.isNotEmpty) {
-          result.add(HomeSection(
-            title: 'Browse',
-            items: collected.map(contentFromMedia).toList(growable: false),
-          ));
+      for (final feedId in const <String>['home', 'browse', 'popular', 'trending', 'latest']) {
+        try {
+          final collected = <MediaItem>[];
+          _collect(await _invoke('discoveryFeed', <Object?>[feedId, 1]), collected);
+          if (collected.isNotEmpty) {
+            result.add(HomeSection(
+              title: feedId.isEmpty ? 'Browse' : feedId[0].toUpperCase() + feedId.substring(1),
+              items: collected.map(contentFromMedia).toList(growable: false),
+            ));
+            break;
+          }
+        } on Object {
+          // Try the next feed id.
         }
-      } on ModuleRuntimeException {
-        // ignore
       }
     }
 
     if (result.isEmpty) {
-      final flat = await home(page: page);
-      if (flat.isNotEmpty) {
-        result.add(HomeSection(
-          title: 'Home',
-          items: flat.map(contentFromMedia).toList(growable: false),
-        ));
+      try {
+        final flat = await home(page: page);
+        if (flat.isNotEmpty) {
+          result.add(HomeSection(
+            title: 'Home',
+            items: flat.map(contentFromMedia).toList(growable: false),
+          ));
+        }
+      } on Object {
+        // Leave the home empty; the UI will show a helpful empty state.
       }
     }
     return result;
