@@ -101,6 +101,10 @@ class ModulePackageRuntime implements ModuleRuntime {
   }
 
   @override
+  Future<List<HomeSection>> homeSections({int page = 1}) async =>
+      _notRunnableSections('homeSections');
+
+  @override
   Future<List<MediaItem>> home({int page = 1}) async => _notRunnable('home');
 
   @override
@@ -113,6 +117,17 @@ class ModulePackageRuntime implements ModuleRuntime {
   @override
   Future<List<StreamSource>> sources(MediaItem item, {Episode? episode}) async =>
       _notRunnable('sources');
+
+  Never _notRunnableSections(String call) {
+    final module = _module;
+    final contents = _contents;
+    final reason = contents == null
+        ? 'no package has been inspected yet'
+        : contents.describe(module?.name ?? 'This module');
+    throw ModuleRuntimeException.unimplemented(
+      '$call() cannot run: $reason',
+    );
+  }
 
   Never _notRunnable(String call) {
     final module = _module;

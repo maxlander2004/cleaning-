@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
+import '../db/app_database.dart';
 import '../models.dart';
 import 'plugin.dart';
 
@@ -21,6 +22,12 @@ class ModulePlugin implements Plugin {
 
   @override
   IconData get icon => Icons.extension;
+
+  @override
+  String get lang => 'en';
+
+  @override
+  bool get hasQuickSearch => true;
 
   @override
   Set<String> get supportedTypes {

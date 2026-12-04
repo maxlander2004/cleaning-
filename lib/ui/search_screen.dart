@@ -158,12 +158,15 @@ class _SearchScreenState extends State<SearchScreen> {
       _seenUrls.clear();
     });
 
+    final myId = (_currentSearchId ?? 0) + 1;
+    _currentSearchId = myId;
     final id = await _realEngine.search(
+      searchId: myId,
       query: query,
       selectedPlugins: _selectedPlugins,
       selectedTypes: _selectedTypes,
       onPage: (pluginId, page) {
-        if (_currentSearchId != null && _currentSearchId != id) return;
+        if (_currentSearchId != myId) return;
         if (!mounted) return;
         setState(() {
           final existing = _resultsByPlugin[pluginId] ?? <MediaItem>[];

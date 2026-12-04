@@ -168,17 +168,15 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
           ),
         ),
-        Positioned(
-          if (widget.isActive)
-            Positioned(
-              right: 16,
-              bottom: 16 + 72, // above bottom nav
-              child: FloatingPluginSwitcher(
-                scrollController: _scrollController,
-                onOpenSettings: _openSettings,
-              ),
+        if (widget.isActive)
+          Positioned(
+            right: 16,
+            bottom: 16 + 72, // above bottom nav
+            child: FloatingPluginSwitcher(
+              scrollController: _scrollController,
+              onOpenSettings: _openSettings,
             ),
-        ),
+          ),
       ],
     );
   }

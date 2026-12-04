@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 
 import '../app_state.dart';
 import '../db/app_database.dart';
@@ -41,7 +42,7 @@ class SearchEngine {
 
   int _searchCounter = 0;
   int? _activeSearchId;
-  final Map<String, CancelToken> _pluginTokens = <String, CancelToken>{};
+  final Map<String, SearchCancelToken> _pluginTokens = <String, SearchCancelToken>{};
 
   /// Currently running search id (for stale-result protection).
   int? get activeSearchId => _activeSearchId;
@@ -58,6 +59,7 @@ class SearchEngine {
   /// Runs a new search. Returns the search id. Results are delivered via [onPage].
   /// [onPage] is called per plugin as soon as it returns.
   Future<int> search({
+    int? searchId,
     required String query,
     required Set<String> selectedPlugins,
     required Set<String> selectedTypes,
@@ -65,7 +67,8 @@ class SearchEngine {
     required void Function(String pluginId, Object error) onError,
   }) async {
     cancel();
-    final id = ++_searchCounter;
+    final id = searchId ?? ++_searchCounter;
+    if (searchId != null && searchId > _searchCounter) _searchCounter = searchId;
     _activeSearchId = id;
 
     if (query.trim().length < 2) {
@@ -81,7 +84,7 @@ class SearchEngine {
         .where((p) => selectedPlugins.isEmpty || selectedPlugins.contains(p.id))
         .toList(growable: false);
     // Then by selected types.
-    final beforeType = List<Plugin>.from(candidates);
+    final beforeType = List<ModulePluginWrapper>.from(candidates);
     final typeFiltered = candidates
         .where((p) => p.supportedTypes.any((t) => selectedTypes.contains(t)))
         .toList(growable: false);

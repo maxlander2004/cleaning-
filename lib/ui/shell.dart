@@ -109,7 +109,7 @@ class _ShellState extends State<Shell> {
         children: [
           IndexedStack(
             index: _index,
-            children: const [
+            children: [
               HomeScreen(isActive: _index == 0),
               SearchScreen(),
               LibraryScreen(),
