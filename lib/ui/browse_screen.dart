@@ -8,6 +8,13 @@ import '../core/module/module_runtime.dart';
 import 'detail_screen.dart';
 import 'widgets.dart';
 
+class _SearchHit {
+  const _SearchHit({required this.item, required this.module});
+
+  final MediaItem item;
+  final InstalledModule module;
+}
+
 class BrowseScreen extends StatefulWidget {
   const BrowseScreen({super.key});
 
@@ -17,8 +24,8 @@ class BrowseScreen extends StatefulWidget {
 
 class _BrowseScreenState extends State<BrowseScreen> {
   final TextEditingController _controller = TextEditingController();
-  InstalledModule? _selected;
-  List<MediaItem> _results = const [];
+  InstalledModule? _selected; // null means "all modules"
+  List<_SearchHit> _results = const [];
   bool _busy = false;
   bool _searched = false;
   String? _error;
@@ -34,30 +41,33 @@ class _BrowseScreenState extends State<BrowseScreen> {
     final enabled = state.enabledModules;
     if (enabled.isEmpty) return;
 
-    final module = _selected ?? enabled.first;
     final query = _controller.text.trim();
     if (query.isEmpty) return;
 
     setState(() {
-      _selected = module;
       _busy = true;
       _searched = true;
       _error = null;
+      _results = const [];
     });
 
+    final hits = <_SearchHit>[];
     try {
-      final runtime = await state.runtimeFor(module);
-      final items = await runtime.search(query);
+      final targets = _selected == null ? enabled : <InstalledModule>[_selected!];
+      for (final module in targets) {
+        try {
+          final runtime = await state.runtimeFor(module);
+          final items = await runtime.search(query);
+          for (final item in items) {
+            hits.add(_SearchHit(item: item, module: module));
+          }
+        } on Object {
+          // One module failing should not kill the whole search.
+        }
+      }
       if (!mounted) return;
       setState(() {
-        _results = items;
-        _busy = false;
-      });
-    } on ModuleRuntimeException catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _error = error.message;
-        _results = const [];
+        _results = hits;
         _busy = false;
       });
     } on Object catch (error) {
@@ -105,10 +115,18 @@ class _BrowseScreenState extends State<BrowseScreen> {
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 16),
-              itemCount: modules.length,
+              itemCount: modules.length + 1,
               separatorBuilder: (_, __) => const SizedBox(width: 8),
               itemBuilder: (context, index) {
-                final module = modules[index];
+                if (index == 0) {
+                  final selected = _selected == null;
+                  return ChoiceChip(
+                    label: const Text('All'),
+                    selected: selected,
+                    onSelected: (_) => setState(() => _selected = null),
+                  );
+                }
+                final module = modules[index - 1];
                 final selected = _selected?.moduleId == module.moduleId;
                 return ChoiceChip(
                   label: Text(module.name),
@@ -141,7 +159,7 @@ class _BrowseScreenState extends State<BrowseScreen> {
       return const EmptyState(
         icon: Icons.search,
         title: 'Search a module',
-        body: 'Pick a module above and type a title.',
+        body: 'Pick a module above (or All) and type a title.',
       );
     }
     if (_results.isEmpty) {
@@ -153,7 +171,6 @@ class _BrowseScreenState extends State<BrowseScreen> {
       );
     }
 
-    final module = _selected ?? modules.first;
     return GridView.builder(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 20),
       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
@@ -164,15 +181,16 @@ class _BrowseScreenState extends State<BrowseScreen> {
       ),
       itemCount: _results.length,
       itemBuilder: (context, index) {
-        final item = _results[index];
+        final hit = _results[index];
+        final item = hit.item;
         return PosterCard(
           title: item.title,
-          subtitle: item.subtitle,
+          subtitle: _selected == null ? hit.module.name : item.subtitle,
           imageUrl: item.poster,
           width: double.infinity,
           onTap: () => Navigator.of(context).push(
             MaterialPageRoute<void>(
-              builder: (_) => DetailScreen(module: module, item: item),
+              builder: (_) => DetailScreen(module: hit.module, item: item),
             ),
           ),
         );

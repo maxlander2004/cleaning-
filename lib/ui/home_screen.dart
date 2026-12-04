@@ -20,6 +20,7 @@ class _HomeScreenState extends State<HomeScreen> {
   List<MediaItem> _items = const [];
   bool _loading = false;
   String? _error;
+  bool _showModuleStrip = false;
 
   InstalledModule? _resolveModule(AppState state) {
     final enabled = state.enabledModules;
@@ -198,23 +199,68 @@ class _HomeScreenState extends State<HomeScreen> {
           SectionHeader('Module'),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final m in enabled)
-                  ChoiceChip(
-                    label: Text(m.name),
-                    selected: m.moduleId == module.moduleId,
-                    onSelected: (_) => _selectModule(m.moduleId),
-                  ),
-              ],
+            child: InkWell(
+              onTap: () => setState(() => _showModuleStrip = !_showModuleStrip),
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF15161E),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0x22FFFFFF)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.extension_outlined, size: 18, color: Colors.white70),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        module.name,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    Text(
+                      module.version,
+                      style: const TextStyle(color: Colors.white38, fontSize: 12),
+                    ),
+                    const SizedBox(width: 8),
+                    Icon(
+                      _showModuleStrip
+                          ? Icons.keyboard_arrow_down
+                          : Icons.keyboard_arrow_up,
+                      color: Colors.white54,
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
+          if (_showModuleStrip)
+            SizedBox(
+              height: 52,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                itemCount: enabled.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (context, index) {
+                  final m = enabled[index];
+                  final selected = m.moduleId == module.moduleId;
+                  return ChoiceChip(
+                    label: Text(m.name),
+                    selected: selected,
+                    onSelected: (_) {
+                      _selectModule(m.moduleId);
+                      setState(() => _showModuleStrip = false);
+                    },
+                  );
+                },
+              ),
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
             child: Text(
-              'Switch the module that fills Home. Installed modules only.',
+              'Tap the box above to open the strip of installed modules.',
               style: const TextStyle(fontSize: 11, color: Colors.white30),
             ),
           ),

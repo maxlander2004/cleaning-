@@ -23,6 +23,8 @@ class _DetailScreenState extends State<DetailScreen> {
   bool _loading = true;
   bool _busy = false;
   String? _error;
+  bool _selectionMode = false;
+  final Set<int> _selectedEpisodes = <int>{};
 
   @override
   void initState() {
@@ -99,13 +101,42 @@ class _DetailScreenState extends State<DetailScreen> {
             leading: Icon(
               source.isHls ? Icons.hd_outlined : Icons.movie_outlined,
             ),
-            title: Text(source.quality),
+            title: Text(source.quality.isEmpty ? 'auto' : source.quality),
             subtitle: Text(source.isHls ? 'HLS stream' : 'Direct file'),
             onTap: () => Navigator.of(context).pop(source),
           );
         },
       ),
     );
+  }
+
+  Future<void> _downloadEpisode(Episode episode) async {
+    final state = context.read<AppState>();
+    setState(() => _busy = true);
+    try {
+      final runtime = await state.runtimeFor(widget.module);
+      final sources = await runtime.sources(widget.item, episode: episode);
+      if (!mounted) return;
+      setState(() => _busy = false);
+      if (sources.isEmpty) {
+        showSnack(context, 'No downloadable source for this episode.');
+        return;
+      }
+      final chosen = await _pickSource(sources);
+      if (chosen == null || !mounted) return;
+      await state.queueDownload(
+        moduleId: widget.module.moduleId,
+        itemId: '${widget.item.id}:${episode.id}',
+        title: '${_detail?.title ?? widget.item.title} - ${episode.title}',
+        source: chosen,
+      );
+      if (!mounted) return;
+      showSnack(context, 'Queued ${episode.title}.');
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      showSnack(context, error.toString());
+    }
   }
 
   Future<void> _downloadAll() async {
@@ -134,6 +165,47 @@ class _DetailScreenState extends State<DetailScreen> {
         context,
         queued == 0
             ? 'No episode had a downloadable source.'
+            : 'Queued $queued episodes. Watch progress in Downloads.',
+      );
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      showSnack(context, error.toString());
+    }
+  }
+
+  Future<void> _downloadSelected() async {
+    final detail = _detail;
+    final state = context.read<AppState>();
+    if (detail == null || _selectedEpisodes.isEmpty) return;
+
+    setState(() => _busy = true);
+    var queued = 0;
+    try {
+      final runtime = await state.runtimeFor(widget.module);
+      for (final index in _selectedEpisodes) {
+        if (index < 0 || index >= detail.episodes.length) continue;
+        final episode = detail.episodes[index];
+        final sources = await runtime.sources(widget.item, episode: episode);
+        if (sources.isEmpty) continue;
+        await state.queueDownload(
+          moduleId: widget.module.moduleId,
+          itemId: '${widget.item.id}:${episode.id}',
+          title: '${detail.title} - ${episode.title}',
+          source: sources.first,
+        );
+        queued++;
+      }
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _selectedEpisodes.clear();
+        _selectionMode = false;
+      });
+      showSnack(
+        context,
+        queued == 0
+            ? 'No selected episode had a downloadable source.'
             : 'Queued $queued episodes. Watch progress in Downloads.',
       );
     } on Object catch (error) {
@@ -254,29 +326,134 @@ class _DetailScreenState extends State<DetailScreen> {
                     icon: const Icon(Icons.download_outlined),
                     label: const Text('Download all'),
                   ),
+                  const SizedBox(width: 10),
+                  OutlinedButton.icon(
+                    onPressed: () => setState(() {
+                      _selectionMode = !_selectionMode;
+                      if (!_selectionMode) _selectedEpisodes.clear();
+                    }),
+                    icon: Icon(_selectionMode ? Icons.close : Icons.checklist),
+                    label: Text(_selectionMode ? 'Cancel' : 'Select'),
+                  ),
                 ],
               ),
             ),
-            const SectionHeader('Episodes'),
-            for (final episode in detail.episodes)
-              ListTile(
-                dense: true,
-                leading: SizedBox(
-                  width: 34,
-                  child: Text(
-                    episode.label,
-                    style: const TextStyle(color: Colors.white38),
-                  ),
+            if (_selectionMode) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: Row(
+                  children: [
+                    TextButton(
+                      onPressed: () => setState(() {
+                        if (_selectedEpisodes.length == detail.episodes.length) {
+                          _selectedEpisodes.clear();
+                        } else {
+                          _selectedEpisodes
+                            ..clear()
+                            ..addAll(List.generate(detail.episodes.length, (i) => i));
+                        }
+                      }),
+                      child: Text(
+                        _selectedEpisodes.length == detail.episodes.length
+                            ? 'Deselect all'
+                            : 'Select all',
+                      ),
+                    ),
+                    const Spacer(),
+                    FilledButton.icon(
+                      onPressed: _busy || _selectedEpisodes.isEmpty
+                          ? null
+                          : _downloadSelected,
+                      icon: const Icon(Icons.download),
+                      label: Text('Download (${_selectedEpisodes.length})'),
+                    ),
+                  ],
                 ),
-                title: Text(episode.title),
-                trailing: const Icon(Icons.play_circle_outline),
-                onTap: _busy ? null : () => _play(episode),
               ),
+            ],
+            const SectionHeader('Episodes'),
+            ..._seasonGroups(detail.episodes),
           ],
           const SizedBox(height: 10),
           if (_busy) const LinearProgressIndicator(minHeight: 2),
         ],
       ),
     );
+  }
+
+  List<Widget> _seasonGroups(List<Episode> episodes) {
+    final groups = <int, List<int>>{};
+    for (var i = 0; i < episodes.length; i++) {
+      final season = episodes[i].season <= 0 ? 1 : episodes[i].season;
+      groups.putIfAbsent(season, () => <int>[]).add(i);
+    }
+    final widgets = <Widget>[];
+    // If only one season, skip header noise.
+    final showSeasonHeaders = groups.length > 1;
+    for (final season in (groups.keys.toList()..sort())) {
+      if (showSeasonHeaders) {
+        widgets.add(SectionHeader('Season $season'));
+      }
+      for (final index in groups[season]!) {
+        final episode = episodes[index];
+        widgets.add(
+          ListTile(
+            dense: true,
+            leading: _selectionMode
+                ? Checkbox(
+                    value: _selectedEpisodes.contains(index),
+                    onChanged: (value) {
+                      setState(() {
+                        if (value == true) {
+                          _selectedEpisodes.add(index);
+                        } else {
+                          _selectedEpisodes.remove(index);
+                        }
+                      });
+                    },
+                  )
+                : SizedBox(
+                    width: 34,
+                    child: Text(
+                      episode.label,
+                      style: const TextStyle(color: Colors.white38),
+                    ),
+                  ),
+            title: Text(episode.title),
+            subtitle: episode.overview != null && episode.overview!.isNotEmpty
+                ? Text(
+                    episode.overview!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 11, color: Colors.white38),
+                  )
+                : null,
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: 'Download',
+                  icon: const Icon(Icons.download_outlined, size: 20),
+                  onPressed: _busy ? null : () => _downloadEpisode(episode),
+                ),
+                const Icon(Icons.play_circle_outline),
+              ],
+            ),
+            onTap: _busy
+                ? null
+                : _selectionMode
+                    ? () => setState(() {
+                          if (_selectedEpisodes.contains(index)) {
+                            _selectedEpisodes.remove(index);
+                          } else {
+                            _selectedEpisodes.add(index);
+                          }
+                        })
+                    : () => _play(episode),
+          ),
+        );
+      }
+    }
+    return widgets;
   }
 }

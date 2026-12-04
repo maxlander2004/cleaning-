@@ -72,7 +72,7 @@ class DownloadsScreen extends StatelessWidget {
     switch (entry.status) {
       case 'done':
         return Text(
-          'Ready offline  ·  ${_megabytes(entry.bytesDone)}',
+          'Ready offline  ·  ${entry.quality}  ·  ${_megabytes(entry.bytesDone)}',
           style: const TextStyle(color: Color(0xFF39D2A4), fontSize: 12),
         );
       case 'failed':
@@ -92,7 +92,8 @@ class DownloadsScreen extends StatelessWidget {
             LinearProgressIndicator(value: entry.progress, minHeight: 2),
             const SizedBox(height: 4),
             Text(
-              '${entry.status}  ·  ${_megabytes(entry.bytesDone)}',
+              '${entry.status}  ·  ${entry.quality}  ·  ${_megabytes(entry.bytesDone)}'
+              '${entry.bytesTotal > 0 ? ' / ${_megabytes(entry.bytesTotal)}' : ''}',
               style: const TextStyle(fontSize: 11, color: Colors.white38),
             ),
           ],
