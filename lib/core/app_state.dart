@@ -8,7 +8,7 @@ import 'db/app_database.dart';
 import 'downloads/download_service.dart';
 import 'models.dart';
 import 'module/module_runtime.dart';
-import 'module/package_runtime.dart';
+import 'module/webview_runtime.dart';
 import 'update/update_checker.dart';
 
 /// The single mutable place in the app.
@@ -122,16 +122,16 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Loads (or reuses) the runtime for a module. Throws
-  /// [ModuleRuntimeException] when the package cannot be hosted, which is the
-  /// expected outcome until Contract V4 is settled.
+  /// Loads (or reuses) the runtime for a module: the WebView host that runs the
+  /// module's `index.js`. Throws [ModuleRuntimeException] with a readable reason
+  /// when the package is broken or has no script.
   Future<ModuleRuntime> runtimeFor(InstalledModule module) async {
     final existing = _runtime;
     if (existing != null && _runtimeModule?.moduleId == module.moduleId) {
       return existing;
     }
     await existing?.dispose();
-    final runtime = ModulePackageRuntime();
+    final runtime = ModuleWebViewRuntime();
     await runtime.load(module);
     _runtime = runtime;
     _runtimeModule = module;
