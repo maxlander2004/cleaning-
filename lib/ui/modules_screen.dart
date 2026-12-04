@@ -39,23 +39,21 @@ class _ModulesScreenState extends State<ModulesScreen> {
                 style: TextStyle(fontSize: 13),
               ),
               const SizedBox(height: 8),
-              const Text(
+              Text(
                 'Two things this check does not tell you: who signed the '
-                'package (the public key is not published), and whether this '
-                'app can run it at all. Contract V4 is undocumented.',
-                style: TextStyle(fontSize: 13, color: Colors.white54),
+                'package (the public key is not published), and whether the '
+                'module works once it runs. The install does refuse a module '
+                'built for a contract newer than v$kSupportedContractVersion.',
+                style: const TextStyle(fontSize: 13, color: Colors.white54),
               ),
-              if (!module.supportsAppVersion(state.appVersion)) ...[
-                const SizedBox(height: 12),
-                Text(
-                  'This module asks for app ${module.release.minAppVersion} '
-                  'and this build is ${state.appVersion}.',
-                  style: const TextStyle(
-                    fontSize: 13,
-                    color: Colors.orangeAccent,
-                  ),
-                ),
-              ],
+              const SizedBox(height: 8),
+              Text(
+                'Published for app ${module.minAppVersion}, which is the '
+                'catalogue\'s own numbering; this build is '
+                '${state.appVersion}. What is checked is the module contract '
+                'inside the zip.',
+                style: const TextStyle(fontSize: 12, color: Colors.white54),
+              ),
             ],
           ),
         ),
@@ -80,8 +78,8 @@ class _ModulesScreenState extends State<ModulesScreen> {
       if (!mounted) return;
       showSnack(
         context,
-        '${module.title} installed. Inspect it to see whether this build can '
-        'host it.',
+        '${module.title} installed. Open Home and pick a module to browse.'
+        ,
       );
     } on Object catch (error) {
       if (!mounted) return;
