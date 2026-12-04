@@ -280,9 +280,6 @@ class CatalogueModule {
     final b = release.sha256?.toLowerCase();
     return a != null && a.isNotEmpty && b != null && b.isNotEmpty && a != b;
   }
-
-  bool supportsAppVersion(String appVersion) =>
-      compareVersions(release.minAppVersion, appVersion) <= 0;
 }
 
 /// A playable/searchable item returned by a module.
@@ -408,6 +405,14 @@ class StreamSource {
     );
   }
 }
+
+/// The newest module contract this build can host.
+///
+/// Every module ships `module.json` with a `contractVersion`, which is the
+/// host API the code actually calls. That is the number worth enforcing;
+/// `minAppVersion` in the catalogue is the publishing app's version and is
+/// pinned to 9.0.112 across the whole repository.
+const int kSupportedContractVersion = 4;
 
 /// Compares dotted versions, treating `-beta.3` and similar suffixes as older
 /// than the plain release. Returns negative, zero or positive as usual.

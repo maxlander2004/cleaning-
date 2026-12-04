@@ -57,13 +57,6 @@ class ModuleInstaller {
         '${module.title}. Wait for it to finish publishing.',
       );
     }
-    if (!module.supportsAppVersion(appVersion) && !allowIncompatible) {
-      throw InstallException(
-        '${module.title} requires app version ${module.release.minAppVersion} '
-        'and this build is $appVersion. Enable "allow incompatible modules" '
-        'in Settings if you accept the risk.',
-      );
-    }
 
     onProgress?.call(0.05);
     final bytes = await _client.fetchPackage(module.release.packageUrl);
@@ -82,6 +75,19 @@ class ModuleInstaller {
       archive = ZipDecoder().decodeBytes(bytes);
     } on Object catch (error) {
       throw InstallException('${module.fileName} is not a readable zip: $error');
+    }
+
+    // The real compatibility question is the contract the code calls, not the
+    // catalogue's app numbering. Read it from the zip before writing anything.
+    final contract = _contractVersionOf(archive);
+    if (contract != null &&
+        contract > kSupportedContractVersion &&
+        !allowIncompatible) {
+      throw InstallException(
+        '${module.title} is built for module contract v$contract and this '
+        'build hosts v$kSupportedContractVersion. Enable "allow incompatible '
+        'modules" in Settings if you accept the risk.',
+      );
     }
 
     final root = await modulesRoot();
@@ -112,8 +118,8 @@ class ModuleInstaller {
       throw InstallException('${module.fileName} unpacked to no files.');
     }
 
-    // Keep a record of what shipped, so the Contract V4 spike can be answered
-    // from the installed tree rather than from guesswork.
+    // Keep a record of what shipped, so a module that misbehaves can be traced
+    // back to the exact package that was installed.
     await File(p.join(targetDir, 'install.json')).writeAsString(
       const JsonEncoder.withIndent('  ').convert({
         'moduleId': module.moduleId,
@@ -122,6 +128,8 @@ class ModuleInstaller {
         'version': module.version,
         'contentType': module.contentType,
         'minAppVersion': module.release.minAppVersion,
+        'contractVersion': contract,
+        'installedByAppVersion': appVersion,
         'packageUrl': module.release.packageUrl,
         'sha256': actual,
         'signature': module.release.signature,
@@ -163,4 +171,28 @@ class ModuleInstaller {
 
   static String _safeSegment(String value) =>
       value.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+
+  /// The `contractVersion` declared by the zip's shallowest `module.json`.
+  /// Returns null when the package ships no manifest, so an unreadable module
+  /// is not refused for the wrong reason.
+  static int? _contractVersionOf(Archive archive) {
+    ArchiveFile? manifest;
+    for (final entry in archive) {
+      if (!entry.isFile) continue;
+      if (p.basename(entry.name) != 'module.json') continue;
+      if (manifest == null || entry.name.length < manifest.name.length) {
+        manifest = entry;
+      }
+    }
+    if (manifest == null) return null;
+    try {
+      final decoded = jsonDecode(utf8.decode(manifest.content as List<int>));
+      if (decoded is! Map) return null;
+      final value = decoded['contractVersion'] ?? decoded['contract_version'];
+      if (value is num) return value.toInt();
+      return int.tryParse('$value');
+    } on Object {
+      return null;
+    }
+  }
 }
