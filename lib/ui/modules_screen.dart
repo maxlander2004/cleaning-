@@ -1,0 +1,279 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../core/app_state.dart';
+import '../core/db/app_database.dart';
+import '../core/models.dart';
+import '../core/module/quickjs_runtime.dart';
+import 'widgets.dart';
+
+class ModulesScreen extends StatefulWidget {
+  const ModulesScreen({super.key});
+
+  @override
+  State<ModulesScreen> createState() => _ModulesScreenState();
+}
+
+class _ModulesScreenState extends State<ModulesScreen> {
+  String? _installing;
+
+  Future<void> _install(AppState state, CatalogueModule module) async {
+    if (module.checksum == null) {
+      showSnack(context, 'No published checksum, so this cannot be verified.');
+      return;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Install ${module.title}?'),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Version ${module.version}, from ${module.category}.'),
+              const SizedBox(height: 12),
+              const Text(
+                'The zip will be downloaded and its SHA-256 checked before '
+                'anything is written to disk.',
+                style: TextStyle(fontSize: 13),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Two things this check does not tell you: who signed the '
+                'package (the public key is not published), and whether this '
+                'app can run it at all. Contract V4 is undocumented.',
+                style: TextStyle(fontSize: 13, color: Colors.white54),
+              ),
+              if (!module.supportsAppVersion(state.appVersion)) ...[
+                const SizedBox(height: 12),
+                Text(
+                  'This module asks for app ${module.release.minAppVersion} '
+                  'and this build is ${state.appVersion}.',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: Colors.orangeAccent,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Install'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _installing = module.moduleId);
+    try {
+      await state.installModule(module);
+      if (!mounted) return;
+      showSnack(
+        context,
+        '${module.title} installed. Inspect it to see whether this build can '
+        'host it.',
+      );
+    } on Object catch (error) {
+      if (!mounted) return;
+      showSnack(context, error.toString());
+    } finally {
+      if (mounted) setState(() => _installing = null);
+    }
+  }
+
+  Future<void> _inspect(InstalledModule module) async {
+    final contents = await QuickJsModuleRuntime.inspect(module.installPath);
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(module.name),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('${contents.files.length} files'),
+              const SizedBox(height: 4),
+              Text(
+                contents.summary.isEmpty ? '(empty)' : contents.summary,
+                style: const TextStyle(fontSize: 12, color: Colors.white54),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                contents.hasNativeCode
+                    ? 'Contains native code (DEX/SO/JAR). No JavaScript engine '
+                        'can run this; it needs an Android host that loads it as '
+                        'code.'
+                    : contents.hasJavaScript
+                        ? 'Contains JavaScript. Whether it can run here depends '
+                            'on the entry point and the host API Contract V4 '
+                            'defines.'
+                        : 'No JavaScript and no native code found. The contract is '
+                            'unknown.',
+                style: const TextStyle(fontSize: 13, height: 1.4),
+              ),
+              const SizedBox(height: 12),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Text(
+                    contents.files.take(60).join('\n'),
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontFamily: 'monospace',
+                      color: Colors.white38,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    final snapshot = state.snapshot;
+
+    if (state.loadingCatalogue && snapshot == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (snapshot == null) {
+      return EmptyState(
+        icon: Icons.cloud_off,
+        title: 'Catalogue unreachable',
+        body: state.catalogueError ?? 'No catalogue loaded.',
+        action: FilledButton(
+          onPressed: state.refreshCatalogue,
+          child: const Text('Retry'),
+        ),
+      );
+    }
+
+    final installedIds = state.installedIds;
+    final catalogue = state.browseable;
+
+    return RefreshIndicator(
+      onRefresh: state.refreshCatalogue,
+      child: ListView(
+        padding: const EdgeInsets.only(bottom: 24),
+        children: [
+          SectionHeader(
+            'Catalogue',
+            trailing: Text(
+              '${catalogue.length} modules  ·  bundle ${snapshot.bundleVersion}',
+              style: const TextStyle(color: Colors.white38, fontSize: 11.5),
+            ),
+          ),
+          if (snapshot.warnings.isNotEmpty)
+            NoticeCard(
+              title: '${snapshot.warnings.length} catalogue warnings',
+              body: snapshot.warnings.take(3).join('\n\n'),
+            ),
+          for (final module in catalogue)
+            ListTile(
+              leading: _icon(module.iconUrl),
+              title: Text(module.title),
+              subtitle: Text(
+                '${module.category}  ·  v${module.version}'
+                '${module.purpose.isEmpty ? '' : '  ·  ${module.purpose}'}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: installedIds.contains(module.moduleId)
+                  ? const Icon(Icons.check_circle, color: Color(0xFF39D2A4))
+                  : _installing == module.moduleId
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : IconButton(
+                          tooltip: 'Install',
+                          icon: const Icon(Icons.add_circle_outline),
+                          onPressed: module.checksum == null
+                              ? null
+                              : () => _install(state, module),
+                        ),
+            ),
+          if (state.installed.isNotEmpty) ...[
+            const SectionHeader('Installed'),
+            for (final module in state.installed)
+              ListTile(
+                leading: _icon(module.iconUrl),
+                title: Text(module.name),
+                subtitle: Text(
+                  'v${module.version}  ·  ${module.enabled ? 'enabled' : 'disabled'}',
+                ),
+                onTap: () => _inspect(module),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Switch(
+                      value: module.enabled,
+                      onChanged: (value) =>
+                          state.setModuleEnabled(module, value),
+                    ),
+                    IconButton(
+                      tooltip: 'Remove',
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: () => state.uninstallModule(module),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 22, 16, 8),
+            child: Text(
+              'Source: ${snapshot.repository.name} '
+              '(${snapshot.repositoryUrl})\n'
+              'Checksums come from SHA256SUMS. Signatures are present in the '
+              'catalogue but cannot be verified: the public key is not '
+              'published.',
+              style: const TextStyle(
+                fontSize: 11,
+                color: Colors.white30,
+                height: 1.5,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _icon(String url) {
+    if (url.isEmpty) {
+      return const CircleAvatar(
+        backgroundColor: Color(0xFF1C1E27),
+        child: Icon(Icons.extension, size: 18),
+      );
+    }
+    return CircleAvatar(
+      backgroundColor: const Color(0xFF1C1E27),
+      backgroundImage: NetworkImage(url),
+      onBackgroundImageError: (_, __) {},
+    );
+  }
+}
