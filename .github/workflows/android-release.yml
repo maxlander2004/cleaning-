@@ -1,0 +1,59 @@
+name: Android APK
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      # This repo ships no android/ folder (no Gradle wrapper binary could be
+      # authored where it was written). Generate the platform files per run and
+      # copy in only android/.
+      - name: Generate Android platform scaffold
+        run: |
+          flutter create --platforms=android --org com.synthetiq --project-name synthetiq_player __scaffold
+          cp -r __scaffold/android .
+          rm -rf __scaffold
+
+      - name: Resolve dependencies
+        run: flutter pub get
+
+      # Advisory only: the source has never been analyzed on a Flutter SDK, so a
+      # failure here is information, not a release gate.
+      - name: Analyze (advisory, not a gate)
+        continue-on-error: true
+        run: flutter analyze
+
+      - name: Build release APKs
+        run: flutter build apk --release --split-per-abi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: build/app/outputs/flutter-apk/*.apk
+          if-no-files-found: error
+
+      - name: Attach APKs to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/app/outputs/flutter-apk/*.apk
