@@ -1,0 +1,24 @@
+# Flutter / Dart
+.dart_tool/
+.packages
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+pubspec.lock
+
+# Generated platform scaffolding (see README)
+android/
+ios/
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# Local secrets
+key.properties
+*.jks
+*.keystore
+
+# OS
+.DS_Store
