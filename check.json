@@ -1,11 +1,10 @@
 {
-  "version": "0.1.5",
-  "build": 6,
-  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.5/app-release.apk",
+  "version": "0.1.6",
+  "build": 7,
+  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.6/app-release.apk",
   "changelog": [
-    "Resumable downloads: continue from where you stopped, even weeks later.",
-    "Pause and resume downloads.",
-    "Automatic retry with backoff on network failure.",
-    "Progress shows MB downloaded of total."
+    "Home: small floating module box that hides on scroll and reappears at top.",
+    "Detail: responsive action buttons that fit any screen size.",
+    "Resumable/pausable downloads with retry."
   ]
 }
