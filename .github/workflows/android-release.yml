@@ -33,6 +33,11 @@ jobs:
           flutter create --platforms=android --org com.synthetiq --project-name synthetiq_player __scaffold
           cp -r __scaffold/android .
           rm -rf __scaffold
+          # flutter create writes INTERNET only into the debug manifest, so a
+          # release build has no network permission and a module cannot load a
+          # single page. Add it to the main manifest before building.
+          sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET" />\n    <application#' android/app/src/main/AndroidManifest.xml
+          grep -q 'android.permission.INTERNET' android/app/src/main/AndroidManifest.xml
 
       - name: Resolve dependencies
         run: flutter pub get
