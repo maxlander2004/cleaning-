@@ -44,12 +44,13 @@ class SettingsScreen extends StatelessWidget {
 
   Future<void> _checkUpdate(BuildContext context) async {
     final state = context.read<AppState>();
-    final info = await state.checkForUpdate();
+    final result = await state.checkForUpdate();
     if (!context.mounted) return;
-    if (info == null) {
+    if (result is! UpdateAvailable) {
       showSnack(context, 'No newer build published.');
       return;
     }
+    final info = result.info;
 
     final go = await showDialog<bool>(
       context: context,

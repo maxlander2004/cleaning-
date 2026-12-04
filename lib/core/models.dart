@@ -365,6 +365,7 @@ class Episode {
         overview: json['overview']?.toString(),
         thumbnail: json['thumbnail']?.toString() ?? json['image']?.toString(),
       );
+  }
 }
 
 class MediaDetail {
