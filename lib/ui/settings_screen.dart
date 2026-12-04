@@ -182,6 +182,18 @@ class SettingsScreen extends StatelessWidget {
             },
           ),
           ListTile(
+            title: const Text('Download location'),
+            subtitle: Text(
+              state.downloadDir.isEmpty
+                  ? 'Default app storage (private)'
+                  : state.downloadDir,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: const Icon(Icons.folder_outlined),
+            onTap: () => state.changeDownloadLocation(context),
+          ),
+          ListTile(
             title: const Text('Delete orphaned files'),
             subtitle: const Text(
               'Removes files in the download folder that no queue row points at.',

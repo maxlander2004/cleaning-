@@ -47,9 +47,21 @@ class DownloadService {
   Stream<void> get changes => _changes.stream;
 
   Future<Directory> downloadRoot() async {
-    final base = await getApplicationDocumentsDirectory();
-    final root = Directory(p.join(base.path, 'downloads'));
-    if (!await root.exists()) await root.create(recursive: true);
+    final saved = (await _db.setting('downloadDir'))?.trim() ?? '';
+    Directory root;
+    if (saved.isNotEmpty) {
+      root = Directory(saved);
+    } else {
+      final base = await getApplicationDocumentsDirectory();
+      root = Directory(p.join(base.path, 'downloads'));
+    }
+    try {
+      if (!await root.exists()) await root.create(recursive: true);
+    } catch (_) {
+      final base = await getApplicationDocumentsDirectory();
+      root = Directory(p.join(base.path, 'downloads'));
+      if (!await root.exists()) await root.create(recursive: true);
+    }
     return root;
   }
 

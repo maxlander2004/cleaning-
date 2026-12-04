@@ -7,8 +7,21 @@ import '../core/models.dart';
 import 'player_screen.dart';
 import 'widgets.dart';
 
-class DownloadsScreen extends StatelessWidget {
+class DownloadsScreen extends StatefulWidget {
   const DownloadsScreen({super.key});
+
+  @override
+  State<DownloadsScreen> createState() => _DownloadsScreenState();
+}
+
+class _DownloadsScreenState extends State<DownloadsScreen> {
+  Future<String>? _rootPath;
+
+  @override
+  void initState() {
+    super.initState();
+    _rootPath = context.read<AppState>().downloads.downloadRoot().then((d) => d.path);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -28,7 +41,7 @@ class DownloadsScreen extends StatelessWidget {
     return Column(
       children: [
         FutureBuilder<String>(
-          future: state.downloads.downloadRoot().then((d) => d.path),
+          future: _rootPath,
           builder: (context, snapshot) {
             final path = snapshot.data;
             if (path == null) return const SizedBox.shrink();
@@ -136,7 +149,7 @@ class DownloadsScreen extends StatelessWidget {
             LinearProgressIndicator(value: entry.progress, minHeight: 2),
             const SizedBox(height: 4),
             Text(
-              '${entry.status}  ·  ${entry.quality}  ·  ${_megabytes(entry.bytesDone)}'
+              '${entry.status}  ·  ${entry.quality}  ·  ${entry.bytesDone > 0 ? _megabytes(entry.bytesDone) : 'starting'}'
               '${entry.bytesTotal > 0 ? ' / ${_megabytes(entry.bytesTotal)}' : '  (size unknown)'}',
               style: const TextStyle(fontSize: 11, color: Colors.white38),
             ),

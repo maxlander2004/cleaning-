@@ -50,10 +50,14 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final sections = <_HomeSection>[];
       for (final module in enabled) {
-        final runtime = await state.runtimeFor(module);
-        final items = await runtime.home();
-        if (items.isNotEmpty) {
-          sections.add(_HomeSection(module, items));
+        try {
+          final runtime = await state.runtimeFor(module);
+          final items = await runtime.home();
+          if (items.isNotEmpty) {
+            sections.add(_HomeSection(module, items));
+          }
+        } on Object {
+          // One broken module must not blank the whole home screen.
         }
       }
       if (!mounted) return;

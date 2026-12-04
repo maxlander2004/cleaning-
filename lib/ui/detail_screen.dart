@@ -182,6 +182,7 @@ class _DetailScreenState extends State<DetailScreen> {
 
   Future<void> _downloadEpisode(Episode episode) async {
     final state = context.read<AppState>();
+    if (!await state.ensureDownloadLocation(context) || !mounted) return;
     setState(() => _busy = true);
     try {
       final runtime = await state.runtimeFor(widget.module);
@@ -221,6 +222,7 @@ class _DetailScreenState extends State<DetailScreen> {
     final detail = _detail;
     final state = context.read<AppState>();
     if (detail == null || detail.episodes.isEmpty) return;
+    if (!await state.ensureDownloadLocation(context) || !mounted) return;
 
     setState(() => _busy = true);
     var queued = 0;
@@ -256,6 +258,7 @@ class _DetailScreenState extends State<DetailScreen> {
     final detail = _detail;
     final state = context.read<AppState>();
     if (detail == null || _selectedEpisodes.isEmpty) return;
+    if (!await state.ensureDownloadLocation(context) || !mounted) return;
 
     setState(() => _busy = true);
     var queued = 0;

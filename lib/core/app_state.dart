@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/widgets.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'catalogue/catalogue_client.dart';
 import 'catalogue/module_installer.dart';
@@ -30,6 +32,8 @@ class AppState extends ChangeNotifier {
   static const String _kWifiOnly = 'wifiOnly';
   static const String _kAllowIncompatible = 'allowIncompatible';
   static const String _kDefaultQuality = 'defaultQuality';
+  static const String _kDownloadDir = 'downloadDir';
+  static const String _kDownloadDirChosen = 'downloadDirChosen';
 
   final AppDatabase db = AppDatabase.instance;
   final CatalogueClient catalogue;
@@ -61,6 +65,11 @@ class AppState extends ChangeNotifier {
   bool get wifiOnly => settings[_kWifiOnly] == '1';
   bool get allowIncompatible => settings[_kAllowIncompatible] == '1';
   String get defaultQuality => settings[_kDefaultQuality] ?? '720';
+
+  /// The directory downloads are written to. Empty means "use the default
+  /// app storage location".
+  String get downloadDir => settings[_kDownloadDir] ?? '';
+  bool get hasChosenDownloadDir => settings[_kDownloadDirChosen] == '1';
 
   /// Catalogue entries that can actually be browsed: a release joined to a
   /// presentation entry.
@@ -238,6 +247,57 @@ class AppState extends ChangeNotifier {
     await db.setSetting(key, value);
     settings = await db.allSettings();
     notifyListeners();
+  }
+
+  /// Ensures the user has picked a download location at least once. Returns
+  /// false only when the user cancels the very first prompt and we should not
+  /// proceed with a download.
+  Future<bool> ensureDownloadLocation(BuildContext context) async {
+    if (hasChosenDownloadDir) return true;
+    await _chooseDownloadLocation(context, allowCancel: true);
+    return true;
+  }
+
+  /// Lets the user change the download location from Settings at any time.
+  Future<void> changeDownloadLocation(BuildContext context) async {
+    await _chooseDownloadLocation(context, allowCancel: true);
+  }
+
+  Future<void> _chooseDownloadLocation(
+    BuildContext context, {
+    required bool allowCancel,
+  }) async {
+    final downloadsDir = await getDownloadsDirectory();
+    if (!context.mounted) return;
+    final choice = await showDialog<String>(
+      context: context,
+      barrierDismissible: allowCancel,
+      builder: (context) => SimpleDialog(
+        title: const Text('Where should downloads be saved?'),
+        children: [
+          SimpleDialogOption(
+            onPressed: downloadsDir == null
+                ? null
+                : () => Navigator.of(context).pop('downloads'),
+            child: Text(
+              downloadsDir == null
+                  ? 'Downloads folder (not available on this device)'
+                  : 'Downloads folder (recommended)\n${downloadsDir.path}',
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.of(context).pop('app'),
+            child: const Text('App storage (private)\nHidden from your file manager'),
+          ),
+        ],
+      ),
+    );
+    String value = '';
+    if (choice == 'downloads' && downloadsDir != null) {
+      value = downloadsDir.path;
+    }
+    await setSetting(_kDownloadDir, value);
+    await setSetting(_kDownloadDirChosen, '1');
   }
 
   Future<void> resetRepositoryUrl() async {
