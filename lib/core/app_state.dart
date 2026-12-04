@@ -8,7 +8,7 @@ import 'db/app_database.dart';
 import 'downloads/download_service.dart';
 import 'models.dart';
 import 'module/module_runtime.dart';
-import 'module/quickjs_runtime.dart';
+import 'module/package_runtime.dart';
 import 'update/update_checker.dart';
 
 /// The single mutable place in the app.
@@ -64,8 +64,7 @@ class AppState extends ChangeNotifier {
   List<InstalledModule> get enabledModules =>
       installed.where((m) => m.enabled).toList(growable: false);
 
-  Set<String> get installedIds =>
-      installed.map((m) => m.moduleId).toSet();
+  Set<String> get installedIds => installed.map((m) => m.moduleId).toSet();
 
   Future<void> init({String? version}) async {
     if (version != null) appVersion = version;
@@ -124,7 +123,7 @@ class AppState extends ChangeNotifier {
   }
 
   /// Loads (or reuses) the runtime for a module. Throws
-  /// [ModuleRuntimeException] when the module cannot be hosted, which is the
+  /// [ModuleRuntimeException] when the package cannot be hosted, which is the
   /// expected outcome until Contract V4 is settled.
   Future<ModuleRuntime> runtimeFor(InstalledModule module) async {
     final existing = _runtime;
@@ -132,7 +131,7 @@ class AppState extends ChangeNotifier {
       return existing;
     }
     await existing?.dispose();
-    final runtime = QuickJsModuleRuntime();
+    final runtime = ModulePackageRuntime();
     await runtime.load(module);
     _runtime = runtime;
     _runtimeModule = module;
