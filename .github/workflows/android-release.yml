@@ -53,28 +53,7 @@ jobs:
           p.write_text(s)
           PY
           grep -q 'android.permission.INTERNET' android/app/src/main/AndroidManifest.xml
-
-      - name: Install stable signing keystore
-        run: |
-          mkdir -p "$HOME/.android"
-          cp android_debug.keystore "$HOME/.android/debug.keystore"
-          chmod 600 "$HOME/.android/debug.keystore"
-          python3 - <<'PY'
-          from pathlib import Path
-          for name in ('android/app/build.gradle.kts', 'android/app/build.gradle'):
-              p = Path(name)
-              if not p.exists():
-                  continue
-              s = p.read_text()
-              if 'storeType' in s:
-                  continue
-              s = s.replace('storePassword = "android"', 'storePassword = "android"\n        storeType = "pkcs12"', 1)
-              s = s.replace("storePassword 'android'", "storePassword 'android'\n        storeType 'pkcs12'", 1)
-              p.write_text(s)
-              print('patched', name)
-          PY
-
-      # Release lint crashes inside AGP's JavaDoc parser while it analyzes
+          # Release lint crashes inside AGP's JavaDoc parser while it analyzes
           # webview_flutter_android's own sources (NoSuchMethodError in
           # lintVitalAnalyzeRelease). It is the plugin being linted, not us, and
           # it blocks the APK, so release builds skip it.
@@ -94,6 +73,26 @@ jobs:
               if 'checkReleaseBuilds' in text:
                   continue
               path.write_text(text.replace('android {', 'android {\n' + block, 1))
+              print('patched', name)
+          PY
+
+      - name: Install stable signing keystore
+        run: |
+          mkdir -p "$HOME/.android"
+          cp android_debug.keystore "$HOME/.android/debug.keystore"
+          chmod 600 "$HOME/.android/debug.keystore"
+          python3 - <<'PY'
+          from pathlib import Path
+          for name in ('android/app/build.gradle.kts', 'android/app/build.gradle'):
+              p = Path(name)
+              if not p.exists():
+                  continue
+              s = p.read_text()
+              if 'storeType' in s:
+                  continue
+              s = s.replace('storePassword = "android"', 'storePassword = "android"\n        storeType = "pkcs12"', 1)
+              s = s.replace("storePassword 'android'", "storePassword 'android'\n        storeType 'pkcs12'", 1)
+              p.write_text(s)
               print('patched', name)
           PY
 
