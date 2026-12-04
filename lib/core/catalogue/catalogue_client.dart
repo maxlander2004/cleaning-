@@ -1,0 +1,223 @@
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
+
+import '../models.dart';
+
+class CatalogueException implements Exception {
+  CatalogueException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// Everything one fetch of a repository produced, plus what did not line up.
+class CatalogueSnapshot {
+  const CatalogueSnapshot({
+    required this.repositoryUrl,
+    required this.repository,
+    this.catalogue,
+    this.sums = const {},
+    this.modules = const [],
+    this.warnings = const [],
+  });
+
+  final String repositoryUrl;
+  final RepositoryIndex repository;
+  final CatalogueIndex? catalogue;
+
+  /// Basename to SHA-256, from `SHA256SUMS`.
+  final Map<String, String> sums;
+  final List<CatalogueModule> modules;
+  final List<String> warnings;
+
+  Map<String, String> get defaultModules =>
+      catalogue?.defaultModules ?? const <String, String>{};
+
+  int get bundleVersion =>
+      repository.bundle?.version ?? catalogue?.bundleVersion ?? 0;
+}
+
+/// Reads a Synthetiq module repository over raw.githubusercontent.
+///
+/// The repository URL is the human one (`https://github.com/owner/repo`); the
+/// branch is discovered rather than assumed.
+class CatalogueClient {
+  CatalogueClient({Dio? dio})
+      : _dio = dio ??
+            Dio(BaseOptions(
+              connectTimeout: const Duration(seconds: 20),
+              receiveTimeout: const Duration(minutes: 2),
+              headers: const {'User-Agent': 'SynthetiqPlayer/0.1'},
+            ));
+
+  final Dio _dio;
+
+  static const String defaultRepositoryUrl =
+      'https://github.com/kas021/Synthetiq-Modules';
+
+  Future<CatalogueSnapshot> load(String repositoryUrl) async {
+    final (owner, repo) = _parseRepository(repositoryUrl);
+    final branch = await _resolveBranch(owner, repo);
+    final raw = 'https://raw.githubusercontent.com/$owner/$repo/$branch';
+    final warnings = <String>[];
+
+    final repository = RepositoryIndex.fromJson(
+      await _getJson('$raw/repository.json'),
+    );
+
+    CatalogueIndex? catalogue;
+    try {
+      catalogue =
+          CatalogueIndex.fromJson(await _getJson('$raw/catalogue.json'));
+    } on Object catch (error) {
+      warnings.add('catalogue.json could not be read: $error');
+    }
+
+    var sums = const <String, String>{};
+    try {
+      sums = _parseSums(await _getText('$raw/SHA256SUMS'));
+    } on Object catch (_) {
+      warnings.add(
+        'SHA256SUMS could not be read; falling back to per-release checksums.',
+      );
+    }
+
+    final entries = catalogue?.byFileName ?? const <String, CatalogueEntry>{};
+    final modules = <CatalogueModule>[
+      for (final release in repository.modules)
+        CatalogueModule(
+          release: release,
+          entry: entries[release.fileName],
+          checksumFromSums: sums[release.fileName],
+        ),
+    ];
+
+    final releaseNames = repository.byFileName.keys.toSet();
+    for (final entry in catalogue?.modules ?? const <CatalogueEntry>[]) {
+      if (!releaseNames.contains(entry.fileName)) {
+        warnings.add(
+          '${entry.fileName}: listed in catalogue.json but missing from '
+          'repository.json, so it cannot be installed.',
+        );
+      }
+    }
+    for (final module in modules) {
+      if (module.entry == null) {
+        warnings.add('${module.fileName}: no presentation entry; installable, '
+            'but it will not appear in Browse.');
+      }
+      if (module.checksumConflict) {
+        warnings.add('${module.fileName}: SHA256SUMS and release metadata '
+            'publish different checksums. The repository is mid-publish, so '
+            'installing now is not recommended.');
+      }
+      if (module.checksum == null) {
+        warnings.add('${module.fileName}: no checksum published, so the '
+            'download cannot be verified. Install is disabled.');
+      }
+    }
+
+    modules.sort((a, b) {
+      if (a.recommended != b.recommended) return a.recommended ? -1 : 1;
+      return a.title.toLowerCase().compareTo(b.title.toLowerCase());
+    });
+
+    return CatalogueSnapshot(
+      repositoryUrl: repositoryUrl,
+      repository: repository,
+      catalogue: catalogue,
+      sums: sums,
+      modules: List.unmodifiable(modules),
+      warnings: List.unmodifiable(warnings),
+    );
+  }
+
+  /// Downloads a published package and returns its bytes. The installer
+  /// verifies before anything is written to disk.
+  Future<List<int>> fetchPackage(String url) async {
+    final response = await _dio.get<List<int>>(
+      url,
+      options: Options(responseType: ResponseType.bytes),
+    );
+    final data = response.data;
+    if (data == null) throw CatalogueException('Empty response for $url');
+    return data;
+  }
+
+  (String, String) _parseRepository(String url) {
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null || uri.host.isEmpty) {
+      throw CatalogueException('Not a repository URL: $url');
+    }
+    final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    if (segments.length < 2) {
+      throw CatalogueException(
+        'Expected a GitHub URL like https://github.com/owner/repo, got $url',
+      );
+    }
+    var repo = segments[1];
+    if (repo.endsWith('.git')) repo = repo.substring(0, repo.length - 4);
+    return (segments[0], repo);
+  }
+
+  Future<String> _resolveBranch(String owner, String repo) async {
+    for (final branch in const ['main', 'master']) {
+      try {
+        final response = await _dio.get<String>(
+          'https://raw.githubusercontent.com/$owner/$repo/$branch/repository.json',
+          options: Options(
+            responseType: ResponseType.plain,
+            validateStatus: (status) => status != null && status < 500,
+          ),
+        );
+        if (response.statusCode == 200 && response.data != null) return branch;
+      } on DioException {
+        // Try the next branch name.
+      }
+    }
+    throw CatalogueException(
+      'No repository.json found on main or master for $owner/$repo',
+    );
+  }
+
+  Future<String> _getText(String url) async {
+    final response = await _dio.get<String>(
+      url,
+      options: Options(responseType: ResponseType.plain),
+    );
+    final data = response.data;
+    if (data == null) throw CatalogueException('Empty response for $url');
+    return data;
+  }
+
+  Future<Map<String, dynamic>> _getJson(String url) async {
+    final text = await _getText(url);
+    try {
+      final decoded = jsonDecode(text);
+      if (decoded is! Map<String, dynamic>) {
+        throw CatalogueException('$url is not a JSON object');
+      }
+      return decoded;
+    } on FormatException catch (error) {
+      throw CatalogueException('$url is not valid JSON: ${error.message}');
+    }
+  }
+
+  /// `SHA256SUMS` lines are `<hash><two spaces><path>`.
+  Map<String, String> _parseSums(String text) {
+    final result = <String, String>{};
+    for (final line in const LineSplitter().convert(text)) {
+      final trimmed = line.trim();
+      if (trimmed.isEmpty || trimmed.startsWith('#')) continue;
+      final match = RegExp(r'^([0-9a-fA-F]{64})\s+(.+)$').firstMatch(trimmed);
+      if (match == null) continue;
+      final hash = match.group(1)!.toLowerCase();
+      final path = match.group(2)!.trim();
+      result[path.split('/').last] = hash;
+    }
+    return result;
+  }
+}
