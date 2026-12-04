@@ -53,7 +53,28 @@ jobs:
           p.write_text(s)
           PY
           grep -q 'android.permission.INTERNET' android/app/src/main/AndroidManifest.xml
-          # Release lint crashes inside AGP's JavaDoc parser while it analyzes
+
+      - name: Install stable signing keystore
+        run: |
+          mkdir -p "$HOME/.android"
+          cp android_debug.keystore "$HOME/.android/debug.keystore"
+          chmod 600 "$HOME/.android/debug.keystore"
+          python3 - <<'PY'
+          from pathlib import Path
+          for name in ('android/app/build.gradle.kts', 'android/app/build.gradle'):
+              p = Path(name)
+              if not p.exists():
+                  continue
+              s = p.read_text()
+              if 'storeType' in s:
+                  continue
+              s = s.replace('storePassword = "android"', 'storePassword = "android"\n        storeType = "pkcs12"', 1)
+              s = s.replace("storePassword 'android'", "storePassword 'android'\n        storeType 'pkcs12'", 1)
+              p.write_text(s)
+              print('patched', name)
+          PY
+
+      # Release lint crashes inside AGP's JavaDoc parser while it analyzes
           # webview_flutter_android's own sources (NoSuchMethodError in
           # lintVitalAnalyzeRelease). It is the plugin being linted, not us, and
           # it blocks the APK, so release builds skip it.
@@ -88,6 +109,11 @@ jobs:
       # One universal APK: it installs on every phone and needs no ABI split.
       - name: Build release APK
         run: flutter build apk --release
+
+      - name: Verify APK signature
+        run: |
+          jarsigner -verify -verbose build/app/outputs/flutter-apk/app-release.apk 2>&1 | tail -8
+          test "$(jarsigner -verify build/app/outputs/flutter-apk/app-release.apk 2>&1 | head -1)" = "jar verified."
 
       - uses: actions/upload-artifact@v4
         with:
