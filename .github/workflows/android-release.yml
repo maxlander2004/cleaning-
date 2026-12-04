@@ -33,12 +33,27 @@ jobs:
       - name: Generate Android platform scaffold
         run: |
           flutter create --platforms=android --org com.synthetiq --project-name synthetiq_player __scaffold
-          cp -r __scaffold/android .
+          mkdir -p android
+          cp -r __scaffold/android/. android/
           rm -rf __scaffold
           # flutter create writes INTERNET only into the debug manifest, so a
           # release build has no network permission and a module cannot load a
           # single page. Add it to the main manifest before building.
           sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET" />\n    <application#' android/app/src/main/AndroidManifest.xml
+          # Create the permissive network security config (see item 6).
+          mkdir -p android/app/src/main/res/xml
+          cat > android/app/src/main/res/xml/network_security_config.xml <<'EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
+EOF
+          # Reference it from the manifest.
+          sed -i 's#<application #<application android:networkSecurityConfig="@xml/network_security_config" #' android/app/src/main/AndroidManifest.xml
           grep -q 'android.permission.INTERNET' android/app/src/main/AndroidManifest.xml
           # Release lint crashes inside AGP's JavaDoc parser while it analyzes
           # webview_flutter_android's own sources (NoSuchMethodError in

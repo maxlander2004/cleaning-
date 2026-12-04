@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
 import '../core/update/update_checker.dart';
+import 'modules_screen.dart';
 import 'widgets.dart';
 
 class SettingsScreen extends StatelessWidget {
@@ -136,6 +137,13 @@ class SettingsScreen extends StatelessWidget {
           ),
           const Divider(),
           const SectionHeader('Modules'),
+          ListTile(
+            title: const Text('Manage installed modules'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const ModulesScreen()),
+            ),
+          ),
           SwitchListTile(
             title: const Text('Allow incompatible modules'),
             subtitle: const Text(
@@ -151,8 +159,7 @@ class SettingsScreen extends StatelessWidget {
           SwitchListTile(
             title: const Text('Queue on Wi-Fi only'),
             subtitle: const Text(
-              'Remembered as a preference. The queue does not yet inspect the '
-              'active connection before starting.',
+              'Park the queue until a Wi-Fi connection is available.',
             ),
             value: state.wifiOnly,
             onChanged: (value) => state.setSetting('wifiOnly', value ? '1' : '0'),

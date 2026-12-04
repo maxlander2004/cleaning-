@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -20,6 +23,27 @@ class DownloadException implements Exception {
 class _PauseSignal implements Exception {}
 
 class _CancelSignal implements Exception {}
+
+/// A queued download request carrying state values from [AppState].
+class DownloadRequest {
+  const DownloadRequest({
+    required this.itemKey,
+    required this.moduleId,
+    required this.title,
+    required this.source,
+    this.directory = '',
+    this.quality = 'auto',
+    this.wifiOnly = false,
+  });
+
+  final String itemKey;
+  final String moduleId;
+  final String title;
+  final StreamSource source;
+  final String directory;
+  final String quality;
+  final bool wifiOnly;
+}
 
 /// A serial download queue.
 ///
@@ -65,36 +89,40 @@ class DownloadService {
     return root;
   }
 
-  Future<void> enqueue({
-    required String itemKey,
-    required String moduleId,
-    required String title,
-    required StreamSource source,
-  }) async {
+  final Map<int, bool> _wifiOnlyById = {};
+  final Map<int, String> _directoryById = {};
+  final Map<int, String> _resumeMetadata = {};
+
+  Future<void> enqueue(DownloadRequest request) async {
+    final source = request.source;
     if (source.url.isEmpty) {
       throw DownloadException('That source has no URL to download.');
     }
 
-    // Best-effort size lookup so the queue can show the real total (in MB)
-    // before the first byte is downloaded. Some hosts reject HEAD or omit
-    // Content-Length, so fall back to a one-byte Range GET and parse the
-    // Content-Range total. HLS totals stay unknown (0).
     var bytesTotal = 0;
     if (!source.isHls) {
       bytesTotal = await _probeSize(source.url, source.headers);
     }
 
+    final quality = request.quality != 'auto' && request.quality.isNotEmpty
+        ? request.quality
+        : source.quality;
+
     final id = await _db.enqueueDownload(DownloadEntry(
-      key: itemKey,
-      moduleId: moduleId,
-      title: title,
+      key: request.itemKey,
+      moduleId: request.moduleId,
+      title: request.title,
       url: source.url,
       kind: source.isHls ? 'hls' : 'file',
-      quality: source.quality,
+      quality: quality,
       bytesTotal: bytesTotal,
       headers: source.headers,
       createdAt: DateTime.now(),
     ));
+    if (id > 0) {
+      _wifiOnlyById[id] = request.wifiOnly;
+      _directoryById[id] = request.directory;
+    }
     _changes.add(null);
     unawaited(_pump());
     if (id <= 0) {
@@ -111,10 +139,12 @@ class DownloadService {
   }) async {
     for (final episode in episodes) {
       await enqueue(
-        itemKey: episode.key,
-        moduleId: moduleId,
-        title: '$seriesTitle - ${episode.title}',
-        source: episode.source,
+        DownloadRequest(
+          itemKey: episode.key,
+          moduleId: moduleId,
+          title: '$seriesTitle - ${episode.title}',
+          source: episode.source,
+        ),
       );
     }
   }
@@ -197,12 +227,35 @@ class DownloadService {
       while (true) {
         final next = await _db.nextQueued();
         if (next == null) break;
+        final id = next.id;
+        if (id != null && (_wifiOnlyById[id] ?? false)) {
+          if (!await _isWifi()) {
+            await _waitUntilWifi();
+            continue;
+          }
+        }
         await _run(next);
       }
     } finally {
       _running = false;
       _changes.add(null);
     }
+  }
+
+  Future<bool> _isWifi() async {
+    final result = await Connectivity().checkConnectivity();
+    return result.contains(ConnectivityResult.wifi);
+  }
+
+  Future<void> _waitUntilWifi() async {
+    final completer = Completer<void>();
+    final subscription = Connectivity().onConnectivityChanged.listen((result) {
+      if (result.contains(ConnectivityResult.wifi) && !completer.isCompleted) {
+        completer.complete();
+      }
+    });
+    await completer.future;
+    await subscription.cancel();
   }
 
   Future<void> _run(DownloadEntry entry) async {
@@ -215,11 +268,24 @@ class DownloadService {
     _changes.add(null);
 
     try {
-      final root = await downloadRoot();
-      final target = File(p.join(root.path, _fileNameFor(entry)));
+      final baseRoot = await downloadRoot();
+      final overrideDir = (_directoryById[id] ?? '').trim();
+      Directory root;
+      try {
+        root = overrideDir.isNotEmpty ? Directory(overrideDir) : baseRoot;
+        if (!await root.exists()) await root.create(recursive: true);
+      } catch (_) {
+        root = baseRoot;
+        if (!await root.exists()) await root.create(recursive: true);
+      }
+      final jobHash = sha256
+          .convert(utf8.encode('${entry.key}|${entry.url}'))
+          .toString()
+          .substring(0, 16);
+      final jobDir = Directory(p.join(root.path, jobHash));
+      if (!await jobDir.exists()) await jobDir.create(recursive: true);
+      final target = File(p.join(jobDir.path, '$jobHash.part'));
 
-      // Resume from a partial file instead of discarding it. This is what makes
-      // a download survive a dropped connection or a restart days later.
       if (await target.exists()) {
         current = current.copyWith(bytesDone: await target.length());
         await _db.updateDownload(current);
@@ -240,12 +306,14 @@ class DownloadService {
       // Paused or canceled downloads are not retried.
       var attempt = 0;
       const maxAttempts = 6;
+      String? resultPath;
       while (true) {
         try {
           if (entry.kind == 'hls') {
-            await _downloadHls(entry, target, token, progress);
+            resultPath = await _downloadHls(entry, jobDir, token, progress);
           } else {
             await _downloadFile(entry, target, token, progress);
+            resultPath = target.path;
           }
           break;
         } on Object catch (error) {
@@ -263,8 +331,8 @@ class DownloadService {
 
       current = current.copyWith(
         status: 'done',
-        localPath: target.path,
-        bytesDone: await target.length(),
+        localPath: resultPath ?? target.path,
+        bytesDone: await (File(resultPath ?? target.path)).length(),
       );
       await _db.updateDownload(current);
     } on _PauseSignal {
@@ -294,23 +362,50 @@ class DownloadService {
     CancelToken token,
     Future<void> Function(int done, int total) progress,
   ) async {
+    final id = entry.id;
     var existing = await target.exists() ? await target.length() : 0;
+    final storedMeta = id == null ? null : _resumeMetadata[id];
+    final requestHeaders = <String, String>{
+      ...entry.headers,
+      if (existing > 0) 'Range': 'bytes=$existing-',
+      if (existing > 0 && storedMeta != null) 'If-Range': storedMeta,
+    };
     final response = await _dio.get<ResponseBody>(
       entry.url,
       cancelToken: token,
       options: Options(
         responseType: ResponseType.stream,
-        headers: {
-          ...entry.headers,
-          if (existing > 0) 'Range': 'bytes=$existing-',
-        },
+        headers: requestHeaders,
         validateStatus: (status) =>
-            status != null && (status == 200 || status == 201 || status == 206),
+            status != null &&
+            (status == 200 || status == 201 || status == 206 || status == 416),
       ),
     );
 
     final body = response.data;
+    if (response.statusCode == 416) {
+      // Range not satisfiable: verify size and complete or fail.
+      final contentRange = response.headers.value('content-range');
+      int? total;
+      if (contentRange != null && contentRange.contains('/')) {
+        total = int.tryParse(contentRange.split('/').last.trim());
+      }
+      if (total != null && total > 0 && existing >= total) {
+        return;
+      }
+      throw DownloadException('Download range not satisfiable (416).');
+    }
     if (body == null) throw DownloadException('Empty response body.');
+
+    final newMeta = response.headers.value('etag') ??
+        response.headers.value('last-modified');
+    if (id != null && newMeta != null) {
+      // Reject resume if the resource changed.
+      if (storedMeta != null && storedMeta != newMeta && existing > 0) {
+        existing = 0;
+      }
+      _resumeMetadata[id] = newMeta;
+    }
 
     final append = existing > 0 && response.statusCode == 206;
     if (!append) existing = 0;
@@ -318,14 +413,13 @@ class DownloadService {
           response.headers.value(Headers.contentLengthHeader) ?? '',
         ) ??
         0;
-    // Some hosts omit Content-Length on 206 but provide Content-Range.
     final contentRange = response.headers.value('content-range');
     int? rangeTotal;
     if (contentRange != null && contentRange.contains('/')) {
       rangeTotal = int.tryParse(contentRange.split('/').last.trim());
     }
     final total = rangeTotal != null && rangeTotal > 0
-        ? (append ? rangeTotal : rangeTotal)
+        ? rangeTotal
         : existing + length;
 
     final sink = target.openWrite(
@@ -347,21 +441,24 @@ class DownloadService {
   /// HLS: pick the highest-bandwidth variant, then concatenate its segments.
   /// Encrypted playlists are refused, because a file nobody can decrypt is not
   /// a download.
-  Future<void> _downloadHls(
+  Future<String> _downloadHls(
     DownloadEntry entry,
-    File target,
+    Directory jobDir,
     CancelToken token,
     Future<void> Function(int done, int total) progress,
   ) async {
     final headers = {...entry.headers};
-    var playlistUrl = entry.url;
-    var text = await _plain(entry.url, headers, token);
+    final fetchedMaster = await _fetchText(entry.url, headers, token);
+    var playlistUrl = fetchedMaster.url;
+    var text = fetchedMaster.text;
 
     if (text.contains('#EXT-X-STREAM-INF')) {
-      final variant = _pickVariant(text);
+      final variant = _pickVariant(text, entry.quality);
       if (variant != null) {
-        playlistUrl = _resolve(entry.url, variant);
-        text = await _plain(playlistUrl, headers, token);
+        playlistUrl = _resolve(playlistUrl, variant);
+        final fetchedVariant = await _fetchText(playlistUrl, headers, token);
+        playlistUrl = fetchedVariant.url;
+        text = fetchedVariant.text;
       }
     }
 
@@ -382,33 +479,51 @@ class DownloadService {
       throw DownloadException('The playlist listed no segments.');
     }
 
-    final sink = target.openWrite();
-    var done = 0;
-    try {
-      for (var i = 0; i < segments.length; i++) {
-        final response = await _dio.get<ResponseBody>(
-          segments[i],
-          cancelToken: token,
-          options: Options(
-            responseType: ResponseType.stream,
-            headers: {...headers, 'Referer': playlistUrl},
-          ),
-        );
-        final body = response.data;
-        if (body == null) continue;
+    // Write segments and rewrite playlist with relative paths.
+    final rewritten = StringBuffer();
+    var segmentIndex = 0;
+    final segmentFiles = <String>[];
+    for (final line in text.split('\n')) {
+      final trimmed = line.trim();
+      if (trimmed.isEmpty) {
+        rewritten.writeln();
+        continue;
+      }
+      if (trimmed.startsWith('#')) {
+        rewritten.writeln(trimmed);
+        continue;
+      }
+      final fileName = 'segment_$segmentIndex.ts';
+      segmentFiles.add(fileName);
+      final file = File(p.join(jobDir.path, fileName));
+      final response = await _dio.get<ResponseBody>(
+        _resolve(playlistUrl, trimmed),
+        cancelToken: token,
+        options: Options(
+          responseType: ResponseType.stream,
+          headers: {...headers, 'Referer': playlistUrl},
+        ),
+      );
+      final body = response.data;
+      if (body != null) {
+        final sink = file.openWrite();
         await for (final chunk in body.stream) {
           sink.add(chunk);
-          done += chunk.length;
         }
-        await progress(done, i + 1);
+        await sink.flush();
+        await sink.close();
       }
-    } finally {
-      await sink.flush();
-      await sink.close();
+      rewritten.writeln(fileName);
+      segmentIndex++;
+      await progress(segmentIndex, segments.length);
     }
+
+    final indexFile = File(p.join(jobDir.path, 'index.m3u8'));
+    await indexFile.writeAsString(rewritten.toString(), flush: true);
+    return indexFile.path;
   }
 
-  Future<String> _plain(
+  Future<({String text, String url})> _fetchText(
     String url,
     Map<String, String> headers,
     CancelToken token,
@@ -421,30 +536,46 @@ class DownloadService {
         headers: {...headers, 'Referer': url},
       ),
     );
-    return response.data ?? '';
+    final finalUrl = response.realUri?.toString() ?? url;
+    return (text: response.data ?? '', url: finalUrl);
   }
 
-  /// Highest BANDWIDTH wins; ties go to the first listed.
-  String? _pickVariant(String master) {
+  /// Pick the variant closest to the requested quality. Supports best/auto.
+  String? _pickVariant(String master, String quality) {
     final lines = master.split('\n');
-    String? best;
-    var bestBandwidth = -1;
+    final variants = <({int bandwidth, int height, String uri})>[];
     for (var i = 0; i < lines.length; i++) {
       final line = lines[i].trim();
       if (!line.startsWith('#EXT-X-STREAM-INF')) continue;
-      final match = RegExp(r'BANDWIDTH=(\d+)').firstMatch(line);
-      final bandwidth = int.tryParse(match?.group(1) ?? '') ?? 0;
+      final bwMatch = RegExp(r'BANDWIDTH=(\d+)').firstMatch(line);
+      final resMatch = RegExp(r'RESOLUTION=(\d+)x(\d+)').firstMatch(line);
+      final bandwidth = int.tryParse(bwMatch?.group(1) ?? '') ?? 0;
+      final height = int.tryParse(resMatch?.group(2) ?? '') ?? 0;
       for (var j = i + 1; j < lines.length; j++) {
         final candidate = lines[j].trim();
         if (candidate.isEmpty || candidate.startsWith('#')) continue;
-        if (bandwidth > bestBandwidth) {
-          bestBandwidth = bandwidth;
-          best = candidate;
-        }
+        variants.add((bandwidth: bandwidth, height: height, uri: candidate));
         break;
       }
     }
-    return best;
+    if (variants.isEmpty) return null;
+    final q = quality.toLowerCase();
+    if (q == 'best' || q == 'auto' || q.isEmpty) {
+      variants.sort((a, b) => b.bandwidth.compareTo(a.bandwidth));
+      return variants.first.uri;
+    }
+    final target = int.tryParse(q.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+    if (target <= 0) {
+      variants.sort((a, b) => b.bandwidth.compareTo(a.bandwidth));
+      return variants.first.uri;
+    }
+    variants.sort((a, b) {
+      final da = (a.height == 0 ? a.bandwidth : (a.height - target).abs());
+      final db = (b.height == 0 ? b.bandwidth : (b.height - target).abs());
+      if (da != db) return da.compareTo(db);
+      return b.bandwidth.compareTo(a.bandwidth);
+    });
+    return variants.first.uri;
   }
 
   String _resolve(String base, String reference) {

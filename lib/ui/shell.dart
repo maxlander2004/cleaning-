@@ -12,6 +12,7 @@ import 'home_screen.dart';
 import 'library_screen.dart';
 import 'modules_screen.dart';
 import 'settings_screen.dart';
+import 'settings_screen.dart';
 
 class Shell extends StatefulWidget {
   const Shell({super.key});
@@ -31,7 +32,8 @@ class _ShellState extends State<Shell> {
 
   Future<void> _checkUpdate() async {
     final state = context.read<AppState>();
-    final info = await state.checkForUpdate();
+    final result = await state.checkForUpdate();
+    final info = result is UpdateAvailable ? result.info : null;
     if (!mounted || info == null) return;
     await showDialog<void>(
       context: context,
@@ -74,10 +76,10 @@ class _ShellState extends State<Shell> {
 
   static const List<String> _titles = [
     'Home',
-    'Browse',
+    'Search',
     'Library',
     'Downloads',
-    'Modules',
+    'Settings',
   ];
 
   @override
@@ -120,7 +122,7 @@ class _ShellState extends State<Shell> {
               BrowseScreen(),
               LibraryScreen(),
               DownloadsScreen(),
-              ModulesScreen(),
+              SettingsScreen(),
             ],
           ),
           // Keep the active module's WebView attached to the tree: an
@@ -154,9 +156,9 @@ class _ShellState extends State<Shell> {
             label: 'Downloads',
           ),
           const NavigationDestination(
-            icon: Icon(Icons.extension_outlined),
-            selectedIcon: Icon(Icons.extension),
-            label: 'Modules',
+            icon: Icon(Icons.settings_outlined),
+            selectedIcon: Icon(Icons.settings),
+            label: 'Settings',
           ),
         ],
       ),

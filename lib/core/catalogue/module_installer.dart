@@ -59,102 +59,124 @@ class ModuleInstaller {
     }
 
     onProgress?.call(0.05);
-    final bytes = await _client.fetchPackage(module.release.packageUrl);
-    onProgress?.call(0.55);
-
-    final actual = sha256.convert(bytes).toString();
-    if (actual != expected) {
-      throw InstallException(
-        'Checksum mismatch for ${module.fileName}. Expected $expected, got '
-        '$actual. Nothing was installed.',
-      );
-    }
-
-    late final Archive archive;
+    final tempDir = await getTemporaryDirectory();
+    final tempFile = File(p.join(tempDir.path, '${module.fileName}.part'));
     try {
-      archive = ZipDecoder().decodeBytes(bytes);
-    } on Object catch (error) {
-      throw InstallException('${module.fileName} is not a readable zip: $error');
-    }
+      await _client.fetchPackageToFile(module.release.packageUrl, tempFile);
+      onProgress?.call(0.55);
 
-    // The real compatibility question is the contract the code calls, not the
-    // catalogue's app numbering. Read it from the zip before writing anything.
-    final contract = _contractVersionOf(archive);
-    if (contract != null &&
-        contract > kSupportedContractVersion &&
-        !allowIncompatible) {
-      throw InstallException(
-        '${module.title} is built for module contract v$contract and this '
-        'build hosts v$kSupportedContractVersion. Enable "allow incompatible '
-        'modules" in Settings if you accept the risk.',
+      // Compute SHA-256 incrementally from the temp file.
+      final actual = await sha256.bind(tempFile.openRead()).first;
+      final actualHex = actual.toString();
+      if (actualHex != expected) {
+        throw InstallException(
+          'Checksum mismatch for ${module.fileName}. Expected $expected, got '
+          '$actualHex. Nothing was installed.',
+        );
+      }
+
+      late final Archive archive;
+      try {
+        archive = ZipDecoder().decodeBytes(await tempFile.readAsBytes());
+      } on Object catch (error) {
+        throw InstallException('${module.fileName} is not a readable zip: $error');
+      }
+
+      final contract = _contractVersionOf(archive);
+      if (contract != null &&
+          contract > kSupportedContractVersion &&
+          !allowIncompatible) {
+        throw InstallException(
+          '${module.title} is built for module contract v$contract and this '
+          'build hosts v$kSupportedContractVersion. Enable "allow incompatible '
+          'modules" in Settings if you accept the risk.',
+        );
+      }
+
+      final root = await modulesRoot();
+      final targetDir = p.join(
+        root.path,
+        _safeSegment(module.moduleId.isEmpty ? module.title : module.moduleId),
+        _safeSegment(module.version),
       );
+      final target = Directory(targetDir);
+      final tempExtract = Directory(p.join(tempDir.path, 'extract_${module.fileName}'));
+      if (await tempExtract.exists()) await tempExtract.delete(recursive: true);
+      await tempExtract.create(recursive: true);
+
+      final written = <String>[];
+      for (final entry in archive) {
+        if (!entry.isFile) continue;
+        final name = entry.name;
+        if (p.isAbsolute(name) || name.split('/').contains('..')) continue;
+        final outFile = File(p.join(tempExtract.path, name));
+        await outFile.parent.create(recursive: true);
+        await outFile.writeAsBytes(entry.content as List<int>, flush: true);
+        written.add(name);
+      }
+      onProgress?.call(0.9);
+
+      if (written.isEmpty) {
+        throw InstallException('${module.fileName} unpacked to no files.');
+      }
+
+      await File(p.join(tempExtract.path, 'install.json')).writeAsString(
+        const JsonEncoder.withIndent('  ').convert({
+          'moduleId': module.moduleId,
+          'familyId': module.release.familyId,
+          'identity': module.release.identity,
+          'version': module.version,
+          'contentType': module.contentType,
+          'minAppVersion': module.release.minAppVersion,
+          'contractVersion': contract,
+          'installedByAppVersion': appVersion,
+          'packageUrl': module.release.packageUrl,
+          'sha256': actualHex,
+          'signature': module.release.signature,
+          'signatureVerified': false,
+          'installedAt': DateTime.now().toIso8601String(),
+          'files': written,
+        }),
+      );
+
+      if (await target.exists()) await target.delete(recursive: true);
+      await target.create(recursive: true);
+      // Move extracted files into target.
+      await for (final entity in tempExtract.list(recursive: false)) {
+        final dest = p.join(target.path, p.basename(entity.path));
+        if (entity is Directory) {
+          await _copyDirectory(entity, Directory(dest));
+        } else if (entity is File) {
+          await entity.copy(dest);
+        }
+      }
+
+      final installed = InstalledModule(
+        moduleId: module.moduleId.isEmpty ? module.title : module.moduleId,
+        familyId: module.release.familyId,
+        name: module.title,
+        version: module.version,
+        category: module.category,
+        iconUrl: module.iconUrl,
+        contentType: module.contentType,
+        installPath: target.path,
+        sha256: actualHex,
+        enabled: true,
+        installedAt: DateTime.now(),
+      );
+      try {
+        await _db.upsertModule(installed);
+      } on Object catch (error) {
+        if (await target.exists()) await target.delete(recursive: true);
+        throw InstallException('Failed to register module: $error');
+      }
+      onProgress?.call(1);
+      return installed;
+    } finally {
+      if (await tempFile.exists()) await tempFile.delete();
+      final tempExtract = Directory(p.join(tempDir.path, 'extract_${module.fileName}'));
+      if (await tempExtract.exists()) await tempExtract.delete(recursive: true);
     }
-
-    final root = await modulesRoot();
-    final targetDir = p.join(
-      root.path,
-      _safeSegment(module.moduleId.isEmpty ? module.title : module.moduleId),
-      _safeSegment(module.version),
-    );
-    final target = Directory(targetDir);
-    if (await target.exists()) await target.delete(recursive: true);
-    await target.create(recursive: true);
-
-    final written = <String>[];
-    for (final entry in archive) {
-      if (!entry.isFile) continue;
-      final name = entry.name;
-      // Zip-slip guard: nothing may escape the module directory.
-      if (p.isAbsolute(name) || name.split('/').contains('..')) continue;
-      final outFile = File(p.join(targetDir, name));
-      await outFile.parent.create(recursive: true);
-      await outFile.writeAsBytes(entry.content as List<int>, flush: true);
-      written.add(name);
-    }
-    onProgress?.call(0.9);
-
-    if (written.isEmpty) {
-      await target.delete(recursive: true);
-      throw InstallException('${module.fileName} unpacked to no files.');
-    }
-
-    // Keep a record of what shipped, so a module that misbehaves can be traced
-    // back to the exact package that was installed.
-    await File(p.join(targetDir, 'install.json')).writeAsString(
-      const JsonEncoder.withIndent('  ').convert({
-        'moduleId': module.moduleId,
-        'familyId': module.release.familyId,
-        'identity': module.release.identity,
-        'version': module.version,
-        'contentType': module.contentType,
-        'minAppVersion': module.release.minAppVersion,
-        'contractVersion': contract,
-        'installedByAppVersion': appVersion,
-        'packageUrl': module.release.packageUrl,
-        'sha256': actual,
-        'signature': module.release.signature,
-        'signatureVerified': false,
-        'installedAt': DateTime.now().toIso8601String(),
-        'files': written,
-      }),
-    );
-
-    final installed = InstalledModule(
-      moduleId: module.moduleId.isEmpty ? module.title : module.moduleId,
-      familyId: module.release.familyId,
-      name: module.title,
-      version: module.version,
-      category: module.category,
-      iconUrl: module.iconUrl,
-      contentType: module.contentType,
-      installPath: targetDir,
-      sha256: actual,
-      enabled: true,
-      installedAt: DateTime.now(),
-    );
-    await _db.upsertModule(installed);
-    onProgress?.call(1);
-    return installed;
   }
 
   Future<void> uninstall(InstalledModule module) async {
@@ -167,6 +189,18 @@ class ModuleInstaller {
       }
     }
     await _db.deleteModule(module.moduleId);
+  }
+
+  Future<void> _copyDirectory(Directory source, Directory destination) async {
+    if (!await destination.exists()) await destination.create(recursive: true);
+    await for (final entity in source.list(recursive: false)) {
+      final dest = p.join(destination.path, p.basename(entity.path));
+      if (entity is Directory) {
+        await _copyDirectory(entity, Directory(dest));
+      } else if (entity is File) {
+        await entity.copy(dest);
+      }
+    }
   }
 
   static String _safeSegment(String value) =>

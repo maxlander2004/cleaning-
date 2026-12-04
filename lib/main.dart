@@ -22,12 +22,29 @@ Future<void> main() async {
     // good enough for the version gate on module installs.
   }
 
-  await state.init(version: version);
-
-  runApp(
-    ChangeNotifierProvider.value(
-      value: state,
-      child: const SynthraApp(),
-    ),
-  );
+  try {
+    await state.init(version: version);
+    runApp(
+      ChangeNotifierProvider.value(
+        value: state,
+        child: const SynthraApp(),
+      ),
+    );
+  } on Object catch (error) {
+    runApp(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                'Startup failed: $error\n\nPlease restart the app.',
+                textAlign: TextAlign.center,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

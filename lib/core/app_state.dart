@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -46,6 +47,7 @@ class AppState extends ChangeNotifier {
   List<DownloadEntry> downloadList = const [];
   Map<String, String> settings = const {};
   UpdateInfo? pendingUpdate;
+  UpdateCheckResult? lastUpdateCheck;
 
   bool loadingCatalogue = false;
   String? catalogueError;
@@ -53,6 +55,7 @@ class AppState extends ChangeNotifier {
 
   ModuleRuntime? _runtime;
   InstalledModule? _runtimeModule;
+  final Set<String> _installingModules = <String>{};
 
   /// The currently loaded module runtime, exposed so the UI can keep its
   /// WebView attached to the widget tree (an unattached WebView never runs JS).
@@ -101,9 +104,10 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     try {
       snapshot = await catalogue.load(repositoryUrl);
+      catalogueError = null;
     } on Object catch (error) {
-      snapshot = null;
-      catalogueError = error.toString();
+      catalogueError = 'Catalogue refresh failed; showing last successful '
+          'catalogue. $error';
     } finally {
       loadingCatalogue = false;
       notifyListeners();
@@ -111,14 +115,27 @@ class AppState extends ChangeNotifier {
   }
 
   Future<InstalledModule> installModule(CatalogueModule module) async {
-    final result = await installer.install(
-      module,
-      appVersion: appVersion,
-      allowIncompatible: allowIncompatible,
-    );
-    installed = await db.installedModules();
-    notifyListeners();
-    return result;
+    if (_installingModules.contains(module.moduleId)) {
+      throw StateError('Installation already in progress for ${module.moduleId}.');
+    }
+    _installingModules.add(module.moduleId);
+    try {
+      final result = await installer.install(
+        module,
+        appVersion: appVersion,
+        allowIncompatible: allowIncompatible,
+      );
+      if (_runtimeModule?.moduleId == result.moduleId) {
+        await _runtime?.dispose();
+        _runtime = null;
+        _runtimeModule = null;
+      }
+      installed = await db.installedModules();
+      notifyListeners();
+      return result;
+    } finally {
+      _installingModules.remove(module.moduleId);
+    }
   }
 
   Future<void> uninstallModule(InstalledModule module) async {
@@ -179,7 +196,7 @@ class AppState extends ChangeNotifier {
       moduleId: moduleId,
       title: item.title,
       poster: item.poster,
-      payload: '{}',
+      payload: jsonEncode(item.toJson()),
     );
     library = await db.savedItems();
     notifyListeners();
@@ -212,10 +229,15 @@ class AppState extends ChangeNotifier {
     required StreamSource source,
   }) =>
       downloads.enqueue(
-        itemKey: '$moduleId:$itemId',
-        moduleId: moduleId,
-        title: title,
-        source: source,
+        DownloadRequest(
+          itemKey: '$moduleId:$itemId',
+          moduleId: moduleId,
+          title: title,
+          source: source,
+          directory: downloadDir,
+          quality: defaultQuality,
+          wifiOnly: wifiOnly,
+        ),
       );
 
   Future<void> deleteDownload(DownloadEntry entry) async {
@@ -254,8 +276,7 @@ class AppState extends ChangeNotifier {
   /// proceed with a download.
   Future<bool> ensureDownloadLocation(BuildContext context) async {
     if (hasChosenDownloadDir) return true;
-    await _chooseDownloadLocation(context, allowCancel: true);
-    return true;
+    return _chooseDownloadLocation(context, allowCancel: true);
   }
 
   /// Lets the user change the download location from Settings at any time.
@@ -263,12 +284,13 @@ class AppState extends ChangeNotifier {
     await _chooseDownloadLocation(context, allowCancel: true);
   }
 
-  Future<void> _chooseDownloadLocation(
+  Future<bool> _chooseDownloadLocation(
     BuildContext context, {
     required bool allowCancel,
   }) async {
-    final downloadsDir = await getDownloadsDirectory();
-    if (!context.mounted) return;
+    final externalDir = await getExternalStorageDirectory();
+    final publicDownloadsDir = await getDownloadsDirectory();
+    if (!context.mounted) return false;
     final choice = await showDialog<String>(
       context: context,
       barrierDismissible: allowCancel,
@@ -276,15 +298,20 @@ class AppState extends ChangeNotifier {
         title: const Text('Where should downloads be saved?'),
         children: [
           SimpleDialogOption(
-            onPressed: downloadsDir == null
+            onPressed: externalDir == null
                 ? null
-                : () => Navigator.of(context).pop('downloads'),
+                : () => Navigator.of(context).pop('external'),
             child: Text(
-              downloadsDir == null
-                  ? 'Downloads folder (not available on this device)'
-                  : 'Downloads folder (recommended)\n${downloadsDir.path}',
+              externalDir == null
+                  ? 'External storage (not available)'
+                  : 'External storage (recommended)\n${externalDir.path}',
             ),
           ),
+          if (publicDownloadsDir != null)
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(context).pop('downloads'),
+              child: Text('Public Downloads (advanced)\n${publicDownloadsDir.path}'),
+            ),
           SimpleDialogOption(
             onPressed: () => Navigator.of(context).pop('app'),
             child: const Text('App storage (private)\nHidden from your file manager'),
@@ -292,12 +319,20 @@ class AppState extends ChangeNotifier {
         ],
       ),
     );
+    if (choice == null) return false;
     String value = '';
-    if (choice == 'downloads' && downloadsDir != null) {
-      value = downloadsDir.path;
+    if (choice == 'external' && externalDir != null) {
+      value = externalDir.path;
+    } else if (choice == 'downloads' && publicDownloadsDir != null) {
+      value = publicDownloadsDir.path;
+    } else if (choice == 'app') {
+      value = '';
+    } else {
+      return false;
     }
     await setSetting(_kDownloadDir, value);
     await setSetting(_kDownloadDirChosen, '1');
+    return true;
   }
 
   Future<void> resetRepositoryUrl() async {
@@ -305,14 +340,12 @@ class AppState extends ChangeNotifier {
     await refreshCatalogue();
   }
 
-  Future<UpdateInfo?> checkForUpdate() async {
-    try {
-      pendingUpdate = await UpdateChecker(checkUrl: updateUrl).check();
-    } on Object {
-      pendingUpdate = null;
-    }
+  Future<UpdateCheckResult> checkForUpdate() async {
+    final result = await UpdateChecker(checkUrl: updateUrl).check();
+    lastUpdateCheck = result;
+    pendingUpdate = result is UpdateAvailable ? result.info : null;
     notifyListeners();
-    return pendingUpdate;
+    return result;
   }
 
   Future<String?> _reloadDownloads() async {

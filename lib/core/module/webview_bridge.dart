@@ -37,7 +37,7 @@ class WebviewJsEngine {
   static const String channelName = 'SynthetiqHost';
   static const Duration _pageTimeout = Duration(seconds: 20);
   static const Duration _callTimeout = Duration(seconds: 120);
-  static const int _maxBodyLength = 4 * 1024 * 1024;
+  static const int _maxBodyLength = 20 * 1024 * 1024;
 
   final Dio _dio;
   final Map<String, Completer<String>> _calls = {};
@@ -194,6 +194,9 @@ class WebviewJsEngine {
       if (url.isEmpty) {
         throw ModuleRuntimeException('The module asked for an empty URL.');
       }
+      if (!_isAllowedFetchUrl(url)) {
+        throw ModuleRuntimeException('Blocked fetch to disallowed URL: $url');
+      }
       final headers = <String, String>{};
       final rawHeaders = payload['headers'];
       if (rawHeaders is Map) {
@@ -218,6 +221,7 @@ class WebviewJsEngine {
           headers: headers,
           responseType: ResponseType.plain,
           followRedirects: true,
+          maxRedirects: 5,
           receiveDataWhenStatusError: true,
           validateStatus: (_) => true,
         ),
@@ -254,6 +258,28 @@ class WebviewJsEngine {
     );
   }
 
+  bool _isAllowedFetchUrl(String raw) {
+    final uri = Uri.tryParse(raw);
+    if (uri == null) return false;
+    if (uri.scheme != 'http' && uri.scheme != 'https') return false;
+    final host = uri.host.toLowerCase();
+    if (host.isEmpty) return false;
+    if (host == 'localhost' || host == '127.0.0.1' || host == '::1') return false;
+    if (host == '0.0.0.0') return false;
+    // Block private ranges.
+    final parts = host.split('.');
+    if (parts.length == 4 && parts.every((p) => int.tryParse(p) != null)) {
+      final a = int.parse(parts[0]);
+      final b = int.parse(parts[1]);
+      if (a == 10) return false;
+      if (a == 192 && b == 168) return false;
+      if (a == 172 && b >= 16 && b <= 31) return false;
+      if (a == 127) return false;
+    }
+    if (host.endsWith('.localhost')) return false;
+    return true;
+  }
+
   Future<void> dispose() async {
     for (final completer in _calls.values) {
       if (!completer.isCompleted) {
@@ -261,6 +287,14 @@ class WebviewJsEngine {
       }
     }
     _calls.clear();
+    final controller = _controller;
+    if (controller != null) {
+      try {
+        controller.removeJavaScriptChannel(channelName);
+      } on Object {
+        // Ignore: older WebView implementations may not support removal.
+      }
+    }
     _controller = null;
     if (!_logs.isClosed) await _logs.close();
   }

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:dio/dio.dart';
 
@@ -67,6 +68,14 @@ class CatalogueClient {
     final repository = RepositoryIndex.fromJson(
       await _getJson('$raw/repository.json'),
     );
+    if (!repository.enabled) {
+      throw CatalogueException('Repository is disabled.');
+    }
+    if (repository.schemaVersion > 1) {
+      throw CatalogueException(
+        'Unsupported repository schema version ${repository.schemaVersion} (max 1).',
+      );
+    }
 
     CatalogueIndex? catalogue;
     try {
@@ -74,6 +83,24 @@ class CatalogueClient {
           CatalogueIndex.fromJson(await _getJson('$raw/catalogue.json'));
     } on Object catch (error) {
       warnings.add('catalogue.json could not be read: $error');
+    }
+    if (catalogue != null) {
+      if (!catalogue.enabled) {
+        throw CatalogueException('Catalogue is disabled.');
+      }
+      if (catalogue.schemaVersion > 1) {
+        throw CatalogueException(
+          'Unsupported catalogue schema version ${catalogue.schemaVersion} (max 1).',
+        );
+      }
+      if (catalogue.repositoryId.isNotEmpty &&
+          repository.repositoryId.isNotEmpty &&
+          catalogue.repositoryId != repository.repositoryId) {
+        throw CatalogueException(
+          'Catalogue repositoryId (${catalogue.repositoryId}) does not match '
+          'repository repositoryId (${repository.repositoryId}).',
+        );
+      }
     }
 
     var sums = const <String, String>{};
@@ -86,10 +113,43 @@ class CatalogueClient {
     }
 
     final entries = catalogue?.byFileName ?? const <String, CatalogueEntry>{};
+
+    final seenReleaseNames = <String>{};
+    for (final release in repository.modules) {
+      if (!seenReleaseNames.add(release.fileName)) {
+        warnings.add('Duplicate zip basename in repository.json: ${release.fileName}');
+      }
+    }
+    final seenCatalogueNames = <String>{};
+    for (final entry in catalogue?.modules ?? const <CatalogueEntry>[]) {
+      if (!seenCatalogueNames.add(entry.fileName)) {
+        warnings.add('Duplicate zip basename in catalogue.json: ${entry.fileName}');
+      }
+    }
+
+    String resolveUrl(String value) {
+      final trimmed = value.trim();
+      if (trimmed.isEmpty) return trimmed;
+      final uri = Uri.tryParse(trimmed);
+      if (uri != null && uri.hasScheme) return trimmed;
+      return Uri.parse(raw).resolve(trimmed).toString();
+    }
+
     final modules = <CatalogueModule>[
       for (final release in repository.modules)
         CatalogueModule(
-          release: release,
+          release: ModuleRelease(
+            moduleId: release.moduleId,
+            familyId: release.familyId,
+            identity: release.identity,
+            contentType: release.contentType,
+            version: release.version,
+            minAppVersion: release.minAppVersion,
+            packageUrl: resolveUrl(release.packageUrl),
+            packagePath: resolveUrl(release.packagePath),
+            sha256: release.sha256,
+            signature: release.signature,
+          ),
           entry: entries[release.fileName],
           checksumFromSums: sums[release.fileName],
         ),
@@ -135,6 +195,24 @@ class CatalogueClient {
     );
   }
 
+  /// Streams a published package to [target] without loading it all into
+  /// memory.
+  Future<File> fetchPackageToFile(String url, File target) async {
+    final response = await _dio.get<ResponseBody>(
+      url,
+      options: Options(responseType: ResponseType.stream),
+    );
+    final body = response.data;
+    if (body == null) throw CatalogueException('Empty response for $url');
+    final sink = target.openWrite();
+    await for (final chunk in body.stream) {
+      sink.add(chunk);
+    }
+    await sink.flush();
+    await sink.close();
+    return target;
+  }
+
   /// Downloads a published package and returns its bytes. The installer
   /// verifies before anything is written to disk.
   Future<List<int>> fetchPackage(String url) async {
@@ -151,6 +229,11 @@ class CatalogueClient {
     final uri = Uri.tryParse(url.trim());
     if (uri == null || uri.host.isEmpty) {
       throw CatalogueException('Not a repository URL: $url');
+    }
+    if (uri.host.toLowerCase() != 'github.com') {
+      throw CatalogueException(
+        'Repository host must be github.com, got ${uri.host}',
+      );
     }
     final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
     if (segments.length < 2) {

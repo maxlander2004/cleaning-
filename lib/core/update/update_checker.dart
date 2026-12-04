@@ -7,6 +7,23 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+/// Result of an update check.
+sealed class UpdateCheckResult {}
+
+class NoUpdate extends UpdateCheckResult {
+  const NoUpdate();
+}
+
+class UpdateAvailable extends UpdateCheckResult {
+  const UpdateAvailable(this.info);
+  final UpdateInfo info;
+}
+
+class UpdateCheckFailed extends UpdateCheckResult {
+  const UpdateCheckFailed(this.error);
+  final Object error;
+}
+
 /// A newer build, as published by `check.json`.
 class UpdateInfo {
   const UpdateInfo({
@@ -44,30 +61,32 @@ class UpdateChecker {
   static const String defaultCheckUrl =
       'https://raw.githubusercontent.com/maxlander2004/cleaning-/main/check.json';
 
-  /// Returns null when this build is already the newest.
-  Future<UpdateInfo?> check() async {
-    if (checkUrl.trim().isEmpty) return null;
+  /// Returns a sealed result distinguishing no update, available update, and
+  /// failure.
+  Future<UpdateCheckResult> check() async {
+    try {
+    if (checkUrl.trim().isEmpty) return const NoUpdate();
     final response = await _dio.get<String>(
       checkUrl,
       options: Options(responseType: ResponseType.plain),
     );
     final text = response.data;
-    if (text == null || text.trim().isEmpty) return null;
+    if (text == null || text.trim().isEmpty) return const NoUpdate();
 
     final decoded = jsonDecode(text);
-    if (decoded is! Map) return null;
+    if (decoded is! Map) return const NoUpdate();
 
     final build = (decoded['build'] as num?)?.toInt() ?? 0;
     final version = decoded['version']?.toString() ?? '';
     final apkUrl = decoded['apkUrl']?.toString() ?? '';
-    if (apkUrl.isEmpty) return null;
+    if (apkUrl.isEmpty) return const NoUpdate();
 
     final info = await PackageInfo.fromPlatform();
     final localBuild = int.tryParse(info.buildNumber) ?? 0;
-    if (build <= localBuild) return null;
+    if (build <= localBuild) return const NoUpdate();
 
     final changelog = decoded['changelog'];
-    return UpdateInfo(
+    return UpdateAvailable(UpdateInfo(
       version: version,
       build: build,
       apkUrl: apkUrl,
@@ -75,7 +94,10 @@ class UpdateChecker {
       changelog: changelog is List
           ? changelog.map((e) => e.toString()).toList(growable: false)
           : const <String>[],
-    );
+    ));
+    } catch (error) {
+      return UpdateCheckFailed(error);
+    }
   }
 
   /// Downloads the APK to a cache file and verifies it when a checksum was

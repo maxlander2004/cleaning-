@@ -1,3 +1,5 @@
+import 'package:pub_semver/pub_semver.dart';
+
 /// Data shapes for the Synthetiq module catalogue.
 ///
 /// Hand-written on purpose: the repository publishes two indexes that overlap
@@ -298,21 +300,29 @@ class MediaItem {
   final String? poster;
   final Map<String, dynamic> payload;
 
-  factory MediaItem.fromJson(Map<String, dynamic> json) => MediaItem(
-        id: (json['id'] ?? json['url'] ?? json['link'] ?? '').toString(),
+  factory MediaItem.fromJson(Map<String, dynamic> json) {
+    final id = (json['id'] ?? json['href'] ?? json['url'] ?? json['link'] ?? '')
+        .toString()
+        .trim();
+    if (id.isEmpty) {
+      throw ArgumentError('MediaItem.fromJson: missing id/href/url/link');
+    }
+    return MediaItem(
+        id: id,
         title: (json['title'] ?? json['name'] ?? '').toString(),
         subtitle:
             json['subtitle']?.toString() ?? json['year']?.toString(),
         poster: json['poster']?.toString() ?? json['image']?.toString(),
         payload: json,
       );
+  }
 
   Map<String, dynamic> toJson() => {
+        ...payload,
         'id': id,
         'title': title,
         if (subtitle != null) 'subtitle': subtitle,
         if (poster != null) 'poster': poster,
-        ...payload,
       };
 }
 
@@ -338,8 +348,15 @@ class Episode {
     return number.toString().padLeft(2, '0');
   }
 
-  factory Episode.fromJson(Map<String, dynamic> json) => Episode(
-        id: (json['id'] ?? json['url'] ?? '').toString(),
+  factory Episode.fromJson(Map<String, dynamic> json) {
+    final id = (json['id'] ?? json['href'] ?? json['url'] ?? json['link'] ?? '')
+        .toString()
+        .trim();
+    if (id.isEmpty) {
+      throw ArgumentError('Episode.fromJson: missing id/href/url/link');
+    }
+    return Episode(
+        id: id,
         title: (json['title'] ?? json['name'] ?? '').toString(),
         number: (json['number'] as num?)?.toInt() ??
             int.tryParse(json['number']?.toString() ?? '') ??
@@ -377,6 +394,11 @@ class StreamSource {
     this.quality = 'auto',
     this.headers = const {},
     this.subtitles = const [],
+    this.streamType,
+    this.contentType,
+    this.serverName,
+    this.language,
+    this.requiresHeaders = false,
   });
 
   /// `hls` or `mp4`.
@@ -385,15 +407,38 @@ class StreamSource {
   final String quality;
   final Map<String, String> headers;
   final List<String> subtitles;
+  final String? streamType;
+  final String? contentType;
+  final String? serverName;
+  final String? language;
+  final bool requiresHeaders;
 
-  bool get isHls => type == 'hls' || url.contains('.m3u8');
+  bool get isHls {
+    final explicit = (streamType ?? '').toLowerCase();
+    if (explicit == 'hls' || explicit.contains('m3u')) return true;
+    if (explicit == 'mp4' || explicit == 'mp4') return false;
+    final ct = (contentType ?? '').toLowerCase();
+    if (ct.contains('mpegurl') || ct.contains('x-mpegurl')) return true;
+    final uri = Uri.tryParse(url);
+    final path = (uri?.path ?? url).toLowerCase();
+    if (path.endsWith('.m3u8')) return true;
+    return false;
+  }
 
   factory StreamSource.fromJson(Map<String, dynamic> json) {
     final url = (json['url'] ?? json['file'] ?? '').toString();
     final rawHeaders = json['headers'];
     final subs = json['subtitles'];
     return StreamSource(
-      type: (json['type'] as String?) ?? (url.contains('.m3u8') ? 'hls' : 'mp4'),
+      type: (json['type'] as String?) ??
+          (json['streamType']?.toString().toLowerCase().contains('m3u') == true
+              ? 'hls'
+              : (url.toLowerCase().endsWith('.m3u8') ? 'hls' : 'mp4')),
+      streamType: json['streamType']?.toString() ?? json['stream_type']?.toString(),
+      contentType: json['contentType']?.toString() ?? json['content_type']?.toString(),
+      serverName: json['serverName']?.toString() ?? json['server']?.toString(),
+      language: json['language']?.toString(),
+      requiresHeaders: json['requiresHeaders'] == true || json['requires_headers'] == true,
       url: url,
       quality: (json['quality']?.toString() ?? 'auto'),
       headers: rawHeaders is Map
@@ -417,6 +462,20 @@ const int kSupportedContractVersion = 4;
 /// Compares dotted versions, treating `-beta.3` and similar suffixes as older
 /// than the plain release. Returns negative, zero or positive as usual.
 int compareVersions(String a, String b) {
+  Version? va;
+  Version? vb;
+  try {
+    va = Version.parse(a.trim());
+  } on Object {
+    va = null;
+  }
+  try {
+    vb = Version.parse(b.trim());
+  } on Object {
+    vb = null;
+  }
+  if (va != null && vb != null) return va.compareTo(vb);
+  // Fallback for non-semver strings.
   final coreA = a.split('-').first.split('.');
   final coreB = b.split('-').first.split('.');
   final len = coreA.length > coreB.length ? coreA.length : coreB.length;
