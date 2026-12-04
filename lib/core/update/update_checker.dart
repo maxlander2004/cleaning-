@@ -8,7 +8,9 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 /// Result of an update check.
-sealed class UpdateCheckResult {}
+sealed class UpdateCheckResult {
+  const UpdateCheckResult();
+}
 
 class NoUpdate extends UpdateCheckResult {
   const NoUpdate();
