@@ -1,10 +1,10 @@
 {
-  "version": "0.1.6",
-  "build": 7,
-  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.6/app-release.apk",
+  "version": "0.1.7",
+  "build": 8,
+  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.7/app-release.apk",
   "changelog": [
-    "Home: small floating module box that hides on scroll and reappears at top.",
-    "Detail: responsive action buttons that fit any screen size.",
+    "Shows real download size (MB/GB) before and during download.",
+    "Shows where files are saved.",
     "Resumable/pausable downloads with retry."
   ]
 }
