@@ -138,13 +138,7 @@ class SettingsScreen extends StatelessWidget {
           ),
           const Divider(),
           const SectionHeader('Modules'),
-          ListTile(
-            title: const Text('Manage installed modules'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const ModulesScreen()),
-            ),
-          ),
+          const ModulesPanel(embedded: true),
           SwitchListTile(
             title: const Text('Allow incompatible modules'),
             subtitle: const Text(

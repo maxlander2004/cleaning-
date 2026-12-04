@@ -7,14 +7,28 @@ import '../core/models.dart';
 import '../core/module/package_runtime.dart';
 import 'widgets.dart';
 
-class ModulesScreen extends StatefulWidget {
+class ModulesScreen extends StatelessWidget {
   const ModulesScreen({super.key});
 
   @override
-  State<ModulesScreen> createState() => _ModulesScreenState();
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Modules')),
+      body: const ModulesPanel(),
+    );
+  }
 }
 
-class _ModulesScreenState extends State<ModulesScreen> {
+class ModulesPanel extends StatefulWidget {
+  const ModulesPanel({super.key, this.embedded = false});
+
+  final bool embedded;
+
+  @override
+  State<ModulesPanel> createState() => _ModulesPanelState();
+}
+
+class _ModulesPanelState extends State<ModulesPanel> {
   String? _installing;
 
   Future<void> _install(AppState state, CatalogueModule module) async {
@@ -49,7 +63,7 @@ class _ModulesScreenState extends State<ModulesScreen> {
               const SizedBox(height: 8),
               Text(
                 'Published for app ${module.release.minAppVersion}, which is '
-                'the catalogue\'s own numbering; this build is '
+                'the catalogue\\'s own numbering; this build is '
                 '${state.appVersion}. What is checked is the module contract '
                 'inside the zip.',
                 style: const TextStyle(fontSize: 12, color: Colors.white54),
@@ -116,7 +130,7 @@ class _ModulesScreenState extends State<ModulesScreen> {
               Flexible(
                 child: SingleChildScrollView(
                   child: Text(
-                    contents.files.take(60).join('\n'),
+                    contents.files.take(60).join('\\n'),
                     style: const TextStyle(
                       fontSize: 11,
                       fontFamily: 'monospace',
@@ -161,10 +175,12 @@ class _ModulesScreenState extends State<ModulesScreen> {
     final installedIds = state.installedIds;
     final catalogue = state.browseable;
 
-    return RefreshIndicator(
-      onRefresh: state.refreshCatalogue,
-      child: ListView(
-        padding: const EdgeInsets.only(bottom: 24),
+    final list = ListView(
+      shrinkWrap: widget.embedded,
+      physics: widget.embedded
+          ? const NeverScrollableScrollPhysics()
+          : null,
+      padding: const EdgeInsets.only(bottom: 24),
         children: [
           SectionHeader(
             'Catalogue',
@@ -176,7 +192,7 @@ class _ModulesScreenState extends State<ModulesScreen> {
           if (snapshot.warnings.isNotEmpty)
             NoticeCard(
               title: '${snapshot.warnings.length} catalogue warnings',
-              body: snapshot.warnings.take(3).join('\n\n'),
+              body: snapshot.warnings.take(3).join('\\n\\n'),
             ),
           for (final module in catalogue)
             ListTile(
@@ -236,7 +252,7 @@ class _ModulesScreenState extends State<ModulesScreen> {
             padding: const EdgeInsets.fromLTRB(16, 22, 16, 8),
             child: Text(
               'Source: ${snapshot.repository.name} '
-              '(${snapshot.repositoryUrl})\n'
+              '(${snapshot.repositoryUrl})\\n'
               'Checksums come from SHA256SUMS. Signatures are present in the '
               'catalogue but cannot be verified: the public key is not '
               'published.',
@@ -248,8 +264,9 @@ class _ModulesScreenState extends State<ModulesScreen> {
             ),
           ),
         ],
-      ),
-    );
+      );
+    if (widget.embedded) return list;
+    return RefreshIndicator(onRefresh: state.refreshCatalogue, child: list);
   }
 
   Widget _icon(String url) {

@@ -12,7 +12,6 @@ import 'home_screen.dart';
 import 'library_screen.dart';
 import 'modules_screen.dart';
 import 'settings_screen.dart';
-import 'settings_screen.dart';
 
 class Shell extends StatefulWidget {
   const Shell({super.key});
@@ -104,13 +103,6 @@ class _ShellState extends State<Shell> {
                 MaterialPageRoute(builder: (_) => const SettingsScreen()),
               ),
             ),
-          IconButton(
-            tooltip: 'Settings',
-            icon: const Icon(Icons.settings_outlined),
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const SettingsScreen()),
-            ),
-          ),
         ],
       ),
       body: Stack(
