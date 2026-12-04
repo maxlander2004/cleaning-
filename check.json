@@ -2,7 +2,7 @@
   "version": "0.1.2",
   "build": 3,
   "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.2/app-release.apk",
-  "sha256": "",
+  "sha256": "dab4ebaf3da04c043e176ad68c260251cb41f2881d42bb56940bcacf6e1ef78d",
   "changelog": [
     "Home now lets you switch the active module from a chip row at the bottom.",
     "In-app update check points at the v0.1.2 release.",
