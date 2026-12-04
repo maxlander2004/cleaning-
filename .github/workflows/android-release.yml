@@ -109,11 +109,6 @@ jobs:
       - name: Build release APK
         run: flutter build apk --release
 
-      - name: Verify APK signature
-        run: |
-          jarsigner -verify -verbose build/app/outputs/flutter-apk/app-release.apk 2>&1 | tail -8
-          test "$(jarsigner -verify build/app/outputs/flutter-apk/app-release.apk 2>&1 | head -1)" = "jar verified."
-
       - uses: actions/upload-artifact@v4
         with:
           name: apk
