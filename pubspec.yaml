@@ -1,0 +1,45 @@
+name: synthetiq_player
+description: Module-driven media player for the Synthetiq module catalogue.
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # state
+  provider: ^6.1.2
+
+  # networking / files
+  dio: ^5.7.0
+  path: ^1.9.0
+  path_provider: ^2.1.4
+  archive: ^3.6.1
+  crypto: ^3.0.5
+
+  # storage
+  sqflite: ^2.3.3+1
+
+  # playback
+  media_kit: ^1.1.10
+  media_kit_video: ^1.2.5
+  media_kit_libs_video: ^1.0.5
+
+  # module runtime
+  flutter_js: ^0.8.2
+
+  # misc
+  package_info_plus: ^8.1.1
+  url_launcher: ^6.3.1
+  intl: ^0.19.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
