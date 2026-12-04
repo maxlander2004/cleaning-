@@ -1,0 +1,282 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../core/app_state.dart';
+import '../core/db/app_database.dart';
+import '../core/models.dart';
+import '../core/module/module_runtime.dart';
+import 'player_screen.dart';
+import 'widgets.dart';
+
+class DetailScreen extends StatefulWidget {
+  const DetailScreen({super.key, required this.module, required this.item});
+
+  final InstalledModule module;
+  final MediaItem item;
+
+  @override
+  State<DetailScreen> createState() => _DetailScreenState();
+}
+
+class _DetailScreenState extends State<DetailScreen> {
+  MediaDetail? _detail;
+  bool _loading = true;
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  Future<void> _load() async {
+    final state = context.read<AppState>();
+    try {
+      final runtime = await state.runtimeFor(widget.module);
+      final detail = await runtime.detail(widget.item);
+      if (!mounted) return;
+      setState(() {
+        _detail = detail;
+        _loading = false;
+      });
+    } on ModuleRuntimeException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = error.message;
+        _loading = false;
+      });
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = error.toString();
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _play(Episode? episode) async {
+    final state = context.read<AppState>();
+    setState(() => _busy = true);
+    try {
+      final runtime = await state.runtimeFor(widget.module);
+      final sources = await runtime.sources(widget.item, episode: episode);
+      if (!mounted) return;
+      setState(() => _busy = false);
+      if (sources.isEmpty) {
+        showSnack(context, 'The module returned no playable sources.');
+        return;
+      }
+      final chosen = await _pickSource(sources);
+      if (chosen == null || !mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => PlayerScreen(
+            module: widget.module,
+            item: widget.item,
+            episode: episode,
+            source: chosen,
+          ),
+        ),
+      );
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      showSnack(context, error.toString());
+    }
+  }
+
+  Future<StreamSource?> _pickSource(List<StreamSource> sources) {
+    return showModalBottomSheet<StreamSource>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => ListView.builder(
+        shrinkWrap: true,
+        itemCount: sources.length,
+        itemBuilder: (context, index) {
+          final source = sources[index];
+          return ListTile(
+            leading: Icon(
+              source.isHls ? Icons.hd_outlined : Icons.movie_outlined,
+            ),
+            title: Text(source.quality),
+            subtitle: Text(source.isHls ? 'HLS stream' : 'Direct file'),
+            onTap: () => Navigator.of(context).pop(source),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _downloadAll() async {
+    final detail = _detail;
+    final state = context.read<AppState>();
+    if (detail == null || detail.episodes.isEmpty) return;
+
+    setState(() => _busy = true);
+    var queued = 0;
+    try {
+      final runtime = await state.runtimeFor(widget.module);
+      for (final episode in detail.episodes) {
+        final sources = await runtime.sources(widget.item, episode: episode);
+        if (sources.isEmpty) continue;
+        await state.queueDownload(
+          moduleId: widget.module.moduleId,
+          itemId: '${widget.item.id}:${episode.id}',
+          title: '${detail.title} - ${episode.title}',
+          source: sources.first,
+        );
+        queued++;
+      }
+      if (!mounted) return;
+      setState(() => _busy = false);
+      showSnack(
+        context,
+        queued == 0
+            ? 'No episode had a downloadable source.'
+            : 'Queued $queued episodes. Watch progress in Downloads.',
+      );
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      showSnack(context, error.toString());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    final saved = state.isSaved(widget.module.moduleId, widget.item.id);
+    final detail = _detail;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        actions: [
+          IconButton(
+            tooltip: saved ? 'Remove from library' : 'Save to library',
+            icon: Icon(saved ? Icons.bookmark : Icons.bookmark_border),
+            onPressed: () async {
+              if (saved) {
+                final entry = state.library.firstWhere(
+                  (e) => e.key == '${widget.module.moduleId}:${widget.item.id}',
+                );
+                await state.removeFromLibrary(entry);
+              } else {
+                await state.saveToLibrary(
+                  moduleId: widget.module.moduleId,
+                  item: widget.item,
+                );
+              }
+            },
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.only(bottom: 28),
+        children: [
+          if (detail?.backdrop != null)
+            AspectRatio(
+              aspectRatio: 16 / 9,
+              child: Image.network(
+                detail!.backdrop!,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  widget.item.title,
+                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  [
+                    if (detail?.year != null) '${detail!.year}',
+                    widget.module.name,
+                    if (detail != null)
+                      detail.episodes.isEmpty
+                          ? 'film'
+                          : '${detail.episodes.length} episodes',
+                  ].join('  ·  '),
+                  style: const TextStyle(color: Colors.white54, fontSize: 12.5),
+                ),
+                if (detail?.overview != null && detail!.overview!.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    detail.overview!,
+                    style: const TextStyle(
+                      color: Colors.white70,
+                      height: 1.45,
+                      fontSize: 13.5,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          if (_loading)
+            const Padding(
+              padding: EdgeInsets.all(32),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (_error != null)
+            NoticeCard(title: 'This build cannot open the title', body: _error!)
+          else if (detail == null || detail.episodes.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: FilledButton.icon(
+                onPressed: _busy ? null : () => _play(null),
+                icon: const Icon(Icons.play_arrow),
+                label: const Text('Play'),
+              ),
+            )
+          else ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(
+                children: [
+                  FilledButton.icon(
+                    onPressed: _busy ? null : () => _play(detail.episodes.first),
+                    icon: const Icon(Icons.play_arrow),
+                    label: const Text('Play first'),
+                  ),
+                  const SizedBox(width: 10),
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : _downloadAll,
+                    icon: const Icon(Icons.download_outlined),
+                    label: const Text('Download all'),
+                  ),
+                ],
+              ),
+            ),
+            const SectionHeader('Episodes'),
+            for (final episode in detail.episodes)
+              ListTile(
+                dense: true,
+                leading: SizedBox(
+                  width: 34,
+                  child: Text(
+                    episode.label,
+                    style: const TextStyle(color: Colors.white38),
+                  ),
+                ),
+                title: Text(episode.title),
+                trailing: const Icon(Icons.play_circle_outline),
+                onTap: _busy ? null : () => _play(episode),
+              ),
+          ],
+          const SizedBox(height: 10),
+          if (_busy) const LinearProgressIndicator(minHeight: 2),
+        ],
+      ),
+    );
+  }
+}
