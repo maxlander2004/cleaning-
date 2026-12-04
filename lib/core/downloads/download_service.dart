@@ -64,24 +64,12 @@ class DownloadService {
     }
 
     // Best-effort size lookup so the queue can show the real total (in MB)
-    // before the first byte is downloaded. HLS totals stay unknown (0).
+    // before the first byte is downloaded. Some hosts reject HEAD or omit
+    // Content-Length, so fall back to a one-byte Range GET and parse the
+    // Content-Range total. HLS totals stay unknown (0).
     var bytesTotal = 0;
     if (!source.isHls) {
-      try {
-        final response = await _dio.head(
-          source.url,
-          options: Options(
-            headers: source.headers,
-            validateStatus: (status) => status != null && status < 500,
-          ),
-        );
-        bytesTotal = int.tryParse(
-              response.headers.value(Headers.contentLengthHeader) ?? '',
-            ) ??
-            0;
-      } on Object {
-        bytesTotal = 0;
-      }
+      bytesTotal = await _probeSize(source.url, source.headers);
     }
 
     final id = await _db.enqueueDownload(DownloadEntry(
@@ -314,11 +302,19 @@ class DownloadService {
 
     final append = existing > 0 && response.statusCode == 206;
     if (!append) existing = 0;
-    final length = int.tryParse(
+    var length = int.tryParse(
           response.headers.value(Headers.contentLengthHeader) ?? '',
         ) ??
         0;
-    final total = existing + length;
+    // Some hosts omit Content-Length on 206 but provide Content-Range.
+    final contentRange = response.headers.value('content-range');
+    int? rangeTotal;
+    if (contentRange != null && contentRange.contains('/')) {
+      rangeTotal = int.tryParse(contentRange.split('/').last.trim());
+    }
+    final total = rangeTotal != null && rangeTotal > 0
+        ? (append ? rangeTotal : rangeTotal)
+        : existing + length;
 
     final sink = target.openWrite(
       mode: append ? FileMode.append : FileMode.write,
@@ -444,6 +440,57 @@ class DownloadService {
       return reference;
     }
     return Uri.parse(base).resolve(reference).toString();
+  }
+
+  Future<int> _probeSize(String url, Map<String, String> headers) async {
+    // 1. HEAD request.
+    try {
+      final response = await _dio.head(
+        url,
+        options: Options(
+          headers: headers,
+          validateStatus: (status) => status != null && status < 500,
+        ),
+      );
+      final direct = int.tryParse(
+        response.headers.value(Headers.contentLengthHeader) ?? '',
+      );
+      if (direct != null && direct > 0) return direct;
+    } on Object {
+      // Fall through to the Range probe.
+    }
+
+    // 2. Range GET: many hosts answer 206 with Content-Range: bytes 0-0/TOTAL.
+    try {
+      final response = await _dio.get<ResponseBody>(
+        url,
+        options: Options(
+          responseType: ResponseType.stream,
+          headers: {...headers, 'Range': 'bytes=0-0'},
+          validateStatus: (status) =>
+              status != null && (status == 200 || status == 201 || status == 206),
+        ),
+      );
+      final contentRange = response.headers.value('content-range');
+      if (contentRange != null && contentRange.contains('/')) {
+        final total = int.tryParse(contentRange.split('/').last.trim());
+        if (total != null && total > 0) {
+          await response.data?.stream.drain();
+          return total;
+        }
+      }
+      final length = int.tryParse(
+        response.headers.value(Headers.contentLengthHeader) ?? '',
+      );
+      if (length != null && length > 0 && response.statusCode == 200) {
+        await response.data?.stream.drain();
+        return length;
+      }
+      await response.data?.stream.drain();
+    } on Object {
+      // Give up; total stays unknown.
+    }
+    return 0;
   }
 
   String _fileNameFor(DownloadEntry entry) {

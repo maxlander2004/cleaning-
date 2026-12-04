@@ -29,6 +29,7 @@ class AppState extends ChangeNotifier {
   static const String _kUpdateUrl = 'updateUrl';
   static const String _kWifiOnly = 'wifiOnly';
   static const String _kAllowIncompatible = 'allowIncompatible';
+  static const String _kDefaultQuality = 'defaultQuality';
 
   final AppDatabase db = AppDatabase.instance;
   final CatalogueClient catalogue;
@@ -59,6 +60,7 @@ class AppState extends ChangeNotifier {
   String get updateUrl => settings[_kUpdateUrl] ?? UpdateChecker.defaultCheckUrl;
   bool get wifiOnly => settings[_kWifiOnly] == '1';
   bool get allowIncompatible => settings[_kAllowIncompatible] == '1';
+  String get defaultQuality => settings[_kDefaultQuality] ?? '720';
 
   /// Catalogue entries that can actually be browsed: a release joined to a
   /// presentation entry.

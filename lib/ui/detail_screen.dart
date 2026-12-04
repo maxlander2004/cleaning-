@@ -91,8 +91,9 @@ class _DetailScreenState extends State<DetailScreen> {
 
   Future<int?> _contentLength(StreamSource source) async {
     if (source.isHls) return null;
+    final dio = Dio();
+    // 1. HEAD
     try {
-      final dio = Dio();
       final response = await dio.head(
         source.url,
         options: Options(
@@ -100,12 +101,40 @@ class _DetailScreenState extends State<DetailScreen> {
           validateStatus: (status) => status != null && status < 500,
         ),
       );
-      return int.tryParse(
+      final direct = int.tryParse(
         response.headers.value(Headers.contentLengthHeader) ?? '',
       );
+      if (direct != null && direct > 0) return direct;
     } on Object {
-      return null;
+      // Fall through.
     }
+    // 2. Range GET
+    try {
+      final response = await dio.get<ResponseBody>(
+        source.url,
+        options: Options(
+          responseType: ResponseType.stream,
+          headers: {...source.headers, 'Range': 'bytes=0-0'},
+          validateStatus: (status) => status != null && (status == 200 || status == 206),
+        ),
+      );
+      final contentRange = response.headers.value('content-range');
+      if (contentRange != null && contentRange.contains('/')) {
+        final total = int.tryParse(contentRange.split('/').last.trim());
+        await response.data?.stream.drain();
+        if (total != null && total > 0) return total;
+      }
+      final length = int.tryParse(
+        response.headers.value(Headers.contentLengthHeader) ?? '',
+      );
+      await response.data?.stream.drain();
+      if (length != null && length > 0 && response.statusCode == 200) {
+        return length;
+      }
+    } on Object {
+      // Give up.
+    }
+    return null;
   }
 
   String _megabytes(int bytes) {
@@ -180,6 +209,14 @@ class _DetailScreenState extends State<DetailScreen> {
     }
   }
 
+  StreamSource _sourceForDefault(List<StreamSource> sources) {
+    final target = context.read<AppState>().defaultQuality.toLowerCase();
+    for (final source in sources) {
+      if (source.quality.toLowerCase() == target) return source;
+    }
+    return sources.first;
+  }
+
   Future<void> _downloadAll() async {
     final detail = _detail;
     final state = context.read<AppState>();
@@ -196,7 +233,7 @@ class _DetailScreenState extends State<DetailScreen> {
           moduleId: widget.module.moduleId,
           itemId: '${widget.item.id}:${episode.id}',
           title: '${detail.title} - ${episode.title}',
-          source: sources.first,
+          source: _sourceForDefault(sources),
         );
         queued++;
       }
@@ -233,7 +270,7 @@ class _DetailScreenState extends State<DetailScreen> {
           moduleId: widget.module.moduleId,
           itemId: '${widget.item.id}:${episode.id}',
           title: '${detail.title} - ${episode.title}',
-          source: sources.first,
+          source: _sourceForDefault(sources),
         );
         queued++;
       }

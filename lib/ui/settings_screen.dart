@@ -158,6 +158,30 @@ class SettingsScreen extends StatelessWidget {
             onChanged: (value) => state.setSetting('wifiOnly', value ? '1' : '0'),
           ),
           ListTile(
+            title: const Text('Default download quality'),
+            subtitle: Text('Used for bulk downloads: ${state.defaultQuality}'),
+            trailing: const Icon(Icons.tune),
+            onTap: () async {
+              const choices = ['480', '720', '1080', 'auto'];
+              final picked = await showDialog<String>(
+                context: context,
+                builder: (context) => SimpleDialog(
+                  title: const Text('Default download quality'),
+                  children: [
+                    for (final q in choices)
+                      SimpleDialogOption(
+                        onPressed: () => Navigator.of(context).pop(q),
+                        child: Text(q == state.defaultQuality ? '$q  (current)' : q),
+                      ),
+                  ],
+                ),
+              );
+              if (picked != null) {
+                await state.setSetting('defaultQuality', picked);
+              }
+            },
+          ),
+          ListTile(
             title: const Text('Delete orphaned files'),
             subtitle: const Text(
               'Removes files in the download folder that no queue row points at.',
