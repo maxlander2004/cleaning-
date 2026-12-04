@@ -1,0 +1,59 @@
+name: Diagnose
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Scaffold
+        run: |
+          flutter create --platforms=android --org com.synthetiq --project-name synthetiq_player __scaffold > /dev/null
+          cp -r __scaffold/android .
+          rm -rf __scaffold
+      - name: Pub get
+        run: flutter pub get > /dev/null 2>&1
+      - name: Analyze
+        run: |
+          flutter analyze > analyze.txt 2>&1 || true
+          echo '=====ANALYZE ERRORS====='
+          grep -E '^\s*(error|warning) ' analyze.txt | head -80 || true
+          echo '=====ANALYZE TAIL====='
+          tail -20 analyze.txt
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Scaffold
+        run: |
+          flutter create --platforms=android --org com.synthetiq --project-name synthetiq_player __scaffold > /dev/null
+          cp -r __scaffold/android .
+          rm -rf __scaffold
+      - name: Pub get
+        run: flutter pub get > /dev/null 2>&1
+      - name: Build
+        run: |
+          set +e
+          flutter build apk --release > build.txt 2>&1
+          echo "EXIT=$?"
+          echo '=====BUILD ERRORS====='
+          grep -nE 'error:|Error:|FAILURE:|What went wrong|Execution failed|^e: |Too many|undefined|not found|requires' build.txt | head -80
+          echo '=====BUILD TAIL====='
+          tail -40 build.txt
