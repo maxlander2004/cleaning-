@@ -451,9 +451,17 @@ class AppState extends ChangeNotifier {
               })
           .toList(),
     };
-    final dir = await getApplicationDocumentsDirectory();
+    Directory dir;
+    try {
+      dir = await getDownloadsDirectory() ?? await getApplicationDocumentsDirectory();
+    } catch (_) {
+      dir = await getApplicationDocumentsDirectory();
+    }
     final file = File('${dir.path}/vesper_backup.json');
     await file.writeAsString(const JsonEncoder.withIndent('  ').convert(data));
+    await db.setSetting('lastBackupAt', DateTime.now().toIso8601String());
+    settings = await db.allSettings();
+    notifyListeners();
     return file.path;
   }
 

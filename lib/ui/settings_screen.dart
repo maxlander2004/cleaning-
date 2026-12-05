@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:open_file/open_file.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 
@@ -291,6 +292,21 @@ class SettingsScreen extends StatelessWidget {
           ),
           const Divider(),
           const SectionHeader('Backup'),
+          ListTile(
+            title: const Text('App version'),
+            subtitle: FutureBuilder<PackageInfo>(
+              future: PackageInfo.fromPlatform(),
+              builder: (context, snap) => Text(
+                snap.hasData
+                    ? '${snap.data!.version}+${snap.data!.buildNumber}'
+                    : '…',
+              ),
+            ),
+          ),
+          ListTile(
+            title: const Text('Last backup'),
+            subtitle: Text(state.settings['lastBackupAt'] ?? 'Never'),
+          ),
           ListTile(
             title: const Text('Export backup'),
             subtitle: const Text('Save settings, library and progress to a JSON file.'),

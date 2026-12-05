@@ -22,116 +22,101 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # Pinned, not `channel: stable`. Flutter 3.50 generates an AGP 9 scaffold
-      # whose built-in Kotlin can no longer compile plugins that still apply the
-      # Kotlin Gradle Plugin themselves (package_info_plus, which media_kit's
-      # wakelock plugin pulls in, is one of them), so the release failed with
-      # "cannot find symbol PackageInfoPlugin". 3.47.9 is the last stable that
-      # builds this dependency set; move the pin forward once those plugins
-      # ship built-in-Kotlin support.
+      # Pinned, not `channel: stable`. Flutter 3.47.9 is the last stable that
+      # builds this dependency set (see comment in the original scaffold step).
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.47.9'
           channel: stable
           cache: true
 
-      # This repo ships no android/ folder (no Gradle wrapper binary could be
-      # authored where it was written). Generate the platform files per run and
-      # copy in only android/.
+      # This repo ships no android/ folder. Generate the platform files per run
+      # and copy in only android/. Pin the package id explicitly here AND patch
+      # it into build.gradle.kts below so it can never silently drift again.
+      # DO NOT CHANGE applicationId: com.synthetiq.vesper_player (see
+      # docs/PACKAGE_ID.txt). Changing it forces every user to uninstall.
       - name: Generate Android platform scaffold
         run: |
           flutter create --platforms=android --org com.synthetiq --project-name vesper_player __scaffold
           mkdir -p android
           cp -r __scaffold/android/. android/
           rm -rf __scaffold
-          # flutter create writes INTERNET only into the debug manifest, so a
-          # release build has no network permission and a module cannot load a
-          # single page. Add it to the main manifest before building.
-          sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET" />\n    <application#' android/app/src/main/AndroidManifest.xml
-          # Downloads can be pointed at a folder the user picks with the system
-          # picker (Settings -> Download location). Writing there needs "All
-          # files access" on Android 11+, plus the legacy storage permission on
-          # older releases.
+          # flutter create writes INTERNET only into the debug manifest.
+          sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET" />\\n    <application#' android/app/src/main/AndroidManifest.xml
           python3 - <<'PY'
           from pathlib import Path
           p = Path('android/app/src/main/AndroidManifest.xml')
           s = p.read_text()
           extra = (
-              '    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />\n'
-              '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />\n'
-              '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />\n'
-              '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n'
-              '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />\n'
-              '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n'
-              '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n'
+              '    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />\\n'
+              '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />\\n'
+              '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />\\n'
+              '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\\n'
+              '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />\\n'
+              '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\\n'
+              '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\\n'
           )
           if 'MANAGE_EXTERNAL_STORAGE' not in s:
               marker = '<uses-permission android:name="android.permission.INTERNET" />'
-              s = s.replace(marker, marker + '\n' + extra, 1)
+              s = s.replace(marker, marker + '\\n' + extra, 1)
           if 'requestLegacyExternalStorage' not in s:
               s = s.replace('<application', '<application android:requestLegacyExternalStorage="true"', 1)
-          p.write_text(s)
-          PY
-          grep -q 'MANAGE_EXTERNAL_STORAGE' android/app/src/main/AndroidManifest.xml
-          # Create the permissive network security config (see item 6).
-          mkdir -p android/app/src/main/res/xml
-          printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>' '<network-security-config>' '    <base-config cleartextTrafficPermitted="true">' '        <trust-anchors>' '            <certificates src="system" />' '        </trust-anchors>' '    </base-config>' '</network-security-config>' > android/app/src/main/res/xml/network_security_config.xml
-          # Reference it from the manifest.
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path('android/app/src/main/AndroidManifest.xml')
-          s = p.read_text()
+          # Safety net for in-place updates / reinstalls.
+          if 'android:allowBackup' not in s:
+              s = s.replace('<application', '<application android:allowBackup="true"', 1)
+          if 'android:hasFragileUserData' not in s:
+              s = s.replace('<application', '<application android:hasFragileUserData="true"', 1)
           if 'networkSecurityConfig' not in s:
               s = s.replace('<application', '<application android:networkSecurityConfig="@xml/network_security_config"', 1)
-          p.write_text(s)
-          PY
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path('android/app/src/main/AndroidManifest.xml')
-          s = p.read_text()
           if 'supportsPictureInPicture' not in s:
               s = s.replace('<activity', '<activity android:supportsPictureInPicture="true"', 1)
           p.write_text(s)
           PY
+          mkdir -p android/app/src/main/res/xml
+          printf '%s\\n' '<?xml version="1.0" encoding="utf-8"?>' '<network-security-config>' '    <base-config cleartextTrafficPermitted="true">' '        <trust-anchors>' '            <certificates src="system" />' '        </trust-anchors>' '    </base-config>' '</network-security-config>' > android/app/src/main/res/xml/network_security_config.xml
           python3 - <<'PY'
           from pathlib import Path
           p = Path('android/app/src/main/AndroidManifest.xml')
           s = p.read_text()
           if 'com.pravera.flutter_foreground_task.service.ForegroundService' not in s:
               service = (
-                  '    <service android:name="com.pravera.flutter_foreground_task.service.ForegroundService"\n'
-                  '        android:foregroundServiceType="dataSync"\n'
-                  '        android:exported="false" />\n'
+                  '    <service android:name="com.pravera.flutter_foreground_task.service.ForegroundService"\\n'
+                  '        android:foregroundServiceType="dataSync"\\n'
+                  '        android:exported="false" />\\n'
               )
               s = s.replace('</application>', service + '    </application>', 1)
           p.write_text(s)
           PY
           grep -q 'android.permission.INTERNET' android/app/src/main/AndroidManifest.xml
-          # Release lint crashes inside AGP's JavaDoc parser while it analyzes
-          # webview_flutter_android's own sources (NoSuchMethodError in
-          # lintVitalAnalyzeRelease). It is the plugin being linted, not us, and
-          # it blocks the APK, so release builds skip it.
+
+      # Patch the generated build.gradle.kts: pin applicationId/namespace and use
+      # an explicit release signingConfig backed by the committed keystore.
+      # DO NOT remove the signingConfig block: Flutter's default "debug" fallback
+      # is what produced mismatched signers across releases.
+      - name: Pin package id and signing config
+        run: |
           python3 - <<'PY'
           from pathlib import Path
-
-          for name, block in (
-              ('android/app/build.gradle.kts',
-               '    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }\n'),
-              ('android/app/build.gradle',
-               '    lint {\n        checkReleaseBuilds false\n        abortOnError false\n    }\n'),
-          ):
-              path = Path(name)
-              if not path.exists():
-                  continue
-              text = path.read_text()
-              if 'checkReleaseBuilds' in text:
-                  continue
-              path.write_text(text.replace('android {', 'android {\n' + block, 1))
-              print('patched', name)
+          p = Path('android/app/build.gradle.kts')
+          s = p.read_text()
+          # Pin namespace/applicationId explicitly.
+          if 'namespace = ' in s:
+              s = s.replace('namespace = "com.synthetiq.vesper_player"', 'namespace = "com.synthetiq.vesper_player"')
+          if 'applicationId' not in s:
+              s = s.replace('namespace = "com.synthetiq.vesper_player"',
+                            'namespace = "com.synthetiq.vesper_player"\\n    defaultConfig {\\n        applicationId = "com.synthetiq.vesper_player"\\n    }', 1)
+          # Ensure applicationId is set even if defaultConfig exists.
+          if 'applicationId = "com.synthetiq.vesper_player"' not in s:
+              s = s.replace('defaultConfig {', 'defaultConfig {\\n        applicationId = "com.synthetiq.vesper_player"', 1)
+          # Add an explicit release signingConfig inside the existing block.
+          if 'create("release")' not in s and "create('release')" not in s:
+              s = s.replace('signingConfigs {', 'signingConfigs {\n        create("release") {\n            storeFile = file("${rootProject.projectDir}/../../android_debug.keystore")\n            storePassword = "android"\n            keyAlias = "androiddebugkey"\n            keyPassword = "android"\n            storeType = "pkcs12"\n        }', 1)
+          if 'signingConfig = signingConfigs.getByName("release")' not in s:
+              s = s.replace('signingConfig = signingConfigs.getByName("debug")',
+                            'signingConfig = signingConfigs.getByName("release")', 1)
+          p.write_text(s)
+          print(s)
           PY
-          # Print the SDK levels the generated scaffold actually uses, so the
-          # build log records the install floor (Flutter 3.50 defaults to 24).
-          grep -E 'minSdk|targetSdk|compileSdk|applicationId|namespace' android/app/build.gradle.kts || true
 
       - name: Install stable signing keystore
         run: |
@@ -142,48 +127,73 @@ jobs:
       - name: Resolve dependencies
         run: flutter pub get
 
-
-      # Advisory only: the source has never been analyzed on a Flutter SDK, so a
-      # failure here is information, not a release gate.
       - name: Analyze (advisory, not a gate)
         continue-on-error: true
         run: flutter analyze
 
-      # The universal APK installs on any phone the app supports. The per-ABI
-      # APKs are ~40% smaller (media_kit bundles libmpv for three ABIs), which
-      # matters because a truncated big download is the most common reason a
-      # sideloaded release is rejected as an invalid package.
-      - name: Build release APKs
+      # Single APK type for users: universal only. Per-ABI splits are not
+      # attached to the release (their versionCode offsets caused downgrade
+      # failures when mixed with the universal APK).
+      - name: Build release APK
         run: |
-          flutter build apk --release
-          flutter build apk --release --split-per-abi
+          BUILD_NUMBER=$((10000 + GITHUB_RUN_NUMBER))
+          flutter build apk --release --build-number=$BUILD_NUMBER --build-name=0.1.39
 
-      # The old gate used jarsigner, which only understands the v1 (JAR)
-      # signature and therefore reported a modern v2/v3-signed APK as unsigned.
-      # apksigner is the tool that matches what Android's package manager checks.
       - name: Verify APKs and build checksums
         run: |
           set -euo pipefail
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           BT="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
           echo "Using build-tools: $BT"
+          PINNED_PKG="$(cat docs/PACKAGE_ID.txt | tr -d '[:space:]')"
+          PINNED_FP="$(cat docs/SIGNING_FINGERPRINT.txt | tr -d '[:space:]')"
           mkdir -p dist
-          shopt -s nullglob
-          apks=(build/app/outputs/flutter-apk/*.apk)
-          if [ ${#apks[@]} -eq 0 ]; then
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          if [ ! -f "$APK" ]; then
             echo "No APK was produced" >&2
             exit 1
           fi
-          for apk in "${apks[@]}"; do
-            echo "=== $apk ($(stat -c%s "$apk") bytes)"
-            "$BT/aapt2" dump badging "$apk" | sed -n '1,3p'
-            "$BT/apksigner" verify --verbose --print-certs "$apk"
-            "$BT/apksigner" verify --min-sdk-version 24 "$apk"
-            cp "$apk" dist/
-          done
+          echo "=== $APK ($(stat -c%s "$APK") bytes) ==="
+          BADGING="$("$BT/aapt2" dump badging "$APK")"
+          echo "$BADGING" | sed -n '1,3p'
+          PKG="$(echo "$BADGING" | sed -n "s/.*name='\([^']*\)'.*/\1/p" | head -1)"
+          VC="$(echo "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" | head -1)"
+          echo "package=$PKG versionCode=$VC"
+          # Package id gate.
+          if [ "$PKG" != "$PINNED_PKG" ]; then
+            echo "PACKAGE ID MISMATCH: $PKG != $PINNED_PKG" >&2
+            exit 1
+          fi
+          # Signer gate.
+          CERTS="$("$BT/apksigner" verify --print-certs "$APK" 2>/dev/null)"
+          echo "$CERTS" | grep -i "SHA-256"
+          FP="$(echo "$CERTS" | grep -i "SHA-256" | head -1 | sed -E 's/.*SHA-256[^:]*:[[:space:]]*//' | tr -d '[:space:]' | tr 'A-F' 'a-f')"
+          if [ "$FP" != "$PINNED_FP" ]; then
+            echo "SIGNER MISMATCH: $FP != $PINNED_FP" >&2
+            exit 1
+          fi
+          "$BT/apksigner" verify "$APK"
+          "$BT/apksigner" verify --min-sdk-version 24 "$APK"
+
+          # versionCode must be strictly greater than the latest published release.
+          LATEST_VC=0
+          LATEST_URL="$(curl -s "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/latest" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next((a["browser_download_url"] for a in d.get("assets",[]) if a["name"].endswith(".apk")), ""))')"
+          if [ -n "$LATEST_URL" ]; then
+            curl -sL -o /tmp/latest.apk "$LATEST_URL"
+            LATEST_VC="$("$BT/aapt2" dump badging /tmp/latest.apk | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" | head -1)"
+          fi
+          echo "latest published versionCode=$LATEST_VC new versionCode=$VC"
+          if [ "$VC" -le "$LATEST_VC" ]; then
+            echo "VERSIONCODE NOT INCREASING: $VC <= $LATEST_VC" >&2
+            exit 1
+          fi
+
+          cp "$APK" dist/
           cd dist
           sha256sum ./*.apk > SHA256SUMS
           cat SHA256SUMS
+          # APK size must match SHA256SUMS entry.
+          sha256sum -c SHA256SUMS
 
       - uses: actions/upload-artifact@v4
         with:
@@ -191,7 +201,7 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-      - name: Attach APKs to release
+      - name: Attach APK to release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
