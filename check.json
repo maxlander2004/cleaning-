@@ -1,10 +1,10 @@
 {
-  "version": "0.1.22",
-  "build": 23,
-  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.22/app-release.apk",
+  "version": "0.1.23",
+  "build": 24,
+  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.23/app-release.apk",
   "changelog": [
     "The Home banner now rotates through the top row: it changes to the next title every few seconds, and you can swipe it yourself.",
-    "The arrow beside a row title now opens that row in full, as a grid you can scroll.",
+    "The arrow beside a row title opens that row in full, as a grid you can scroll.",
     "Download location is picked with the phone's own folder browser: choose a folder, confirm \"Yes, use this folder\", done. No paths to type."
   ]
 }
