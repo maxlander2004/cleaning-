@@ -253,11 +253,34 @@ class _DetailScreenState extends State<DetailScreen> {
     var queued = 0;
     try {
       final runtime = await state.runtimeFor(widget.module);
+      String? targetQuality;
       for (final episode in detail.episodes) {
         final sources = await runtime.sources(widget.item, episode: episode);
         if (sources.isEmpty) continue;
-        final chosen = await _bestDownloadSource(sources);
-        if (chosen == null) continue;
+        StreamSource? chosen;
+        if (targetQuality == null) {
+          if (!mounted) break;
+          setState(() => _busy = false);
+          chosen = await _pickSource(sources);
+          if (!mounted) return;
+          setState(() => _busy = true);
+          if (chosen == null) break;
+          targetQuality = chosen.quality;
+        } else {
+          chosen = sources.cast<StreamSource?>().firstWhere(
+            (s) => s != null &&
+                s.quality.toLowerCase() == targetQuality!.toLowerCase(),
+            orElse: () => null,
+          );
+          if (chosen == null) {
+            if (!mounted) break;
+            setState(() => _busy = false);
+            chosen = await _pickSource(sources);
+            if (!mounted) return;
+            setState(() => _busy = true);
+            if (chosen == null) continue;
+          }
+        }
         await state.queueDownload(
           moduleId: widget.module.moduleId,
           itemId: '${widget.item.id}:${episode.id}',
@@ -293,13 +316,36 @@ class _DetailScreenState extends State<DetailScreen> {
     var queued = 0;
     try {
       final runtime = await state.runtimeFor(widget.module);
+      String? targetQuality;
       for (final index in _selectedEpisodes) {
         if (index < 0 || index >= detail.episodes.length) continue;
         final episode = detail.episodes[index];
         final sources = await runtime.sources(widget.item, episode: episode);
         if (sources.isEmpty) continue;
-        final chosen = await _bestDownloadSource(sources);
-        if (chosen == null) continue;
+        StreamSource? chosen;
+        if (targetQuality == null) {
+          if (!mounted) break;
+          setState(() => _busy = false);
+          chosen = await _pickSource(sources);
+          if (!mounted) return;
+          setState(() => _busy = true);
+          if (chosen == null) break;
+          targetQuality = chosen.quality;
+        } else {
+          chosen = sources.cast<StreamSource?>().firstWhere(
+            (s) => s != null &&
+                s.quality.toLowerCase() == targetQuality!.toLowerCase(),
+            orElse: () => null,
+          );
+          if (chosen == null) {
+            if (!mounted) break;
+            setState(() => _busy = false);
+            chosen = await _pickSource(sources);
+            if (!mounted) return;
+            setState(() => _busy = true);
+            if (chosen == null) continue;
+          }
+        }
         await state.queueDownload(
           moduleId: widget.module.moduleId,
           itemId: '${widget.item.id}:${episode.id}',
