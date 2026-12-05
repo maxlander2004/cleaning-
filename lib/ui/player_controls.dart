@@ -80,6 +80,7 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
   double _prevSpeed = 1.0;
   bool _holding = false;
   Timer? _holdTimer;
+  Timer? _tapTimer;
   int _doubleTapCount = 0;
   Timer? _doubleTapTimer;
   String? _doubleTapLabel;
@@ -137,13 +138,16 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
     super.dispose();
   }
 
-  void _onTap() {
+  void _onTapDown(TapDownDetails d) {
     if (_locked) return;
-    // token cancels pending single tap when double tap occurs
-    _toggleControls();
+    _tapTimer?.cancel();
+    _tapTimer = Timer(const Duration(milliseconds: 300), () {
+      if (mounted) _toggleControls();
+    });
   }
 
   void _onDoubleTap(TapDownDetails details, Size size) {
+    _tapTimer?.cancel();
     if (_locked) return;
     final x = details.localPosition.dx;
     final leftZone = size.width * PlayerGestureConfig.doubleTapZoneLeft;
@@ -158,6 +162,7 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
       } else {
         widget.player.play();
       }
+      setState(() {});
     }
   }
 
@@ -296,7 +301,7 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
     final size = MediaQuery.of(context).size;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: _onTap,
+      onTapDown: _onTapDown,
       onDoubleTapDown: (d) => _onDoubleTap(d, size),
       onLongPressStart: _onLongPressStart,
       onLongPressMoveUpdate: _onLongPressMove,
