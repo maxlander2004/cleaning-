@@ -86,7 +86,9 @@ class SearchEngine {
     // Then by selected types.
     final beforeType = List<ModulePluginWrapper>.from(candidates);
     final typeFiltered = candidates
-        .where((p) => p.supportedTypes.any((t) => selectedTypes.contains(t)))
+        .where((p) =>
+            p.supportedTypes.isEmpty ||
+            p.supportedTypes.any((t) => selectedTypes.contains(t)))
         .toList(growable: false);
     if (typeFiltered.isNotEmpty) {
       candidates = typeFiltered;
@@ -165,8 +167,9 @@ class SearchEngine {
       final items = await plugin.search(query, page: nextPage).timeout(const Duration(seconds: 15));
       final deduped = <MediaItem>[];
       for (final it in items) {
-        if (seenUrls.contains(it.id)) continue;
-        seenUrls.add(it.id);
+        final key = '${plugin.id}:${it.id}';
+        if (seenUrls.contains(key)) continue;
+        seenUrls.add(key);
         deduped.add(it);
       }
       return PluginSearchPage(

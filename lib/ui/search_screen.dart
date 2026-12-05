@@ -178,8 +178,9 @@ class _SearchScreenState extends State<SearchScreen> {
         setState(() {
           final existing = _resultsByPlugin[pluginId] ?? <MediaItem>[];
           for (final it in page.items) {
-            if (_seenUrls.contains(it.id)) continue;
-            _seenUrls.add(it.id);
+            final key = '$pluginId:${it.id}';
+            if (_seenUrls.contains(key)) continue;
+            _seenUrls.add(key);
             existing.add(it);
           }
           _resultsByPlugin[pluginId] = existing;
@@ -223,8 +224,9 @@ class _SearchScreenState extends State<SearchScreen> {
     setState(() {
       final existing = _resultsByPlugin[pluginId] ?? <MediaItem>[];
       for (final it in page.items) {
-        if (_seenUrls.contains(it.id)) continue;
-        _seenUrls.add(it.id);
+        final key = '$pluginId:${it.id}';
+        if (_seenUrls.contains(key)) continue;
+        _seenUrls.add(key);
         existing.add(it);
       }
       _resultsByPlugin[pluginId] = existing;
@@ -474,11 +476,14 @@ class _SearchScreenState extends State<SearchScreen> {
     final query = _controller.text.trim();
     final showHistory = query.isEmpty;
 
-    return Column(
-      children: [
-        // Search bar
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+    return Scaffold(
+      appBar: AppBar(title: const Text('Search')),
+      body: SafeArea(
+        child: Column(
+          children: [
+            // Search bar
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
           child: Container(
             decoration: BoxDecoration(
               color: const Color(0xFF15161E),
@@ -603,6 +608,8 @@ class _SearchScreenState extends State<SearchScreen> {
           ),
         Expanded(child: _body(state, manager)),
       ],
+        ),
+      ),
     );
   }
 
