@@ -28,7 +28,7 @@ jobs:
         with:
           flutter-version: '3.47.9'
           channel: stable
-          cache: true
+          cache: false
 
       # This repo ships no android/ folder. Generate the platform files per run
       # and copy in only android/. Pin the package id explicitly here AND patch
@@ -142,7 +142,7 @@ jobs:
         run: |
           set -o pipefail
           BUILD_NUMBER=$((10000 + GITHUB_RUN_NUMBER))
-          flutter build apk --release --build-number=$BUILD_NUMBER --build-name=0.1.44 > build.log 2>&1 || { echo 'BUILD FAILED'; tail -60 build.log; exit 1; }
+          flutter build apk --release --build-number=$BUILD_NUMBER --build-name=0.1.45 > build.log 2>&1 || { echo 'BUILD FAILED'; tail -60 build.log; exit 1; }
 
       - name: Verify APKs and build checksums
         run: |
