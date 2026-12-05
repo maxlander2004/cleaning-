@@ -137,7 +137,7 @@ jobs:
       - name: Build release APK
         run: |
           BUILD_NUMBER=$((10000 + GITHUB_RUN_NUMBER))
-          flutter build apk --release --build-number=$BUILD_NUMBER --build-name=0.1.39
+          flutter build apk --release --build-number=$BUILD_NUMBER --build-name=0.1.40
 
       - name: Verify APKs and build checksums
         run: |
