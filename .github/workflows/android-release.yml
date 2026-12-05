@@ -13,7 +13,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     # A stuck Gradle job used to sit here for the better part of an hour.
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -75,26 +75,15 @@ jobs:
               path.write_text(text.replace('android {', 'android {\n' + block, 1))
               print('patched', name)
           PY
+          # Print the SDK levels the generated scaffold actually uses, so the
+          # build log records the install floor (Flutter 3.50 defaults to 24).
+          grep -E 'minSdk|targetSdk|compileSdk|applicationId|namespace' android/app/build.gradle.kts || true
 
       - name: Install stable signing keystore
         run: |
           mkdir -p "$HOME/.android"
           cp android_debug.keystore "$HOME/.android/debug.keystore"
           chmod 600 "$HOME/.android/debug.keystore"
-          python3 - <<'PY'
-          from pathlib import Path
-          for name in ('android/app/build.gradle.kts', 'android/app/build.gradle'):
-              p = Path(name)
-              if not p.exists():
-                  continue
-              s = p.read_text()
-              if 'storeType' in s:
-                  continue
-              s = s.replace('storePassword = "android"', 'storePassword = "android"\n        storeType = "pkcs12"', 1)
-              s = s.replace("storePassword 'android'", "storePassword 'android'\n        storeType 'pkcs12'", 1)
-              p.write_text(s)
-              print('patched', name)
-          PY
 
       - name: Resolve dependencies
         run: flutter pub get
@@ -105,18 +94,52 @@ jobs:
         continue-on-error: true
         run: flutter analyze
 
-      # One universal APK: it installs on every phone and needs no ABI split.
-      - name: Build release APK
-        run: flutter build apk --release
+      # The universal APK installs on any phone the app supports. The per-ABI
+      # APKs are ~40% smaller (media_kit bundles libmpv for three ABIs), which
+      # matters because a truncated big download is the most common reason a
+      # sideloaded release is rejected as an invalid package.
+      - name: Build release APKs
+        run: |
+          flutter build apk --release
+          flutter build apk --release --split-per-abi
+
+      # The old gate used jarsigner, which only understands the v1 (JAR)
+      # signature and therefore reported a modern v2/v3-signed APK as unsigned.
+      # apksigner is the tool that matches what Android's package manager checks.
+      - name: Verify APKs and build checksums
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          BT="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
+          echo "Using build-tools: $BT"
+          mkdir -p dist
+          shopt -s nullglob
+          apks=(build/app/outputs/flutter-apk/*.apk)
+          if [ ${#apks[@]} -eq 0 ]; then
+            echo "No APK was produced" >&2
+            exit 1
+          fi
+          for apk in "${apks[@]}"; do
+            echo "=== $apk ($(stat -c%s "$apk") bytes)"
+            "$BT/aapt2" dump badging "$apk" | sed -n '1,3p'
+            "$BT/apksigner" verify --verbose --print-certs "$apk"
+            "$BT/apksigner" verify --min-sdk-version 24 "$apk"
+            cp "$apk" dist/
+          done
+          cd dist
+          sha256sum ./*.apk > SHA256SUMS
+          cat SHA256SUMS
 
       - uses: actions/upload-artifact@v4
         with:
           name: apk
-          path: build/app/outputs/flutter-apk/*.apk
+          path: dist/*
           if-no-files-found: error
 
-      - name: Attach APK to release
+      - name: Attach APKs to release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: build/app/outputs/flutter-apk/*.apk
+          files: |
+            dist/*.apk
+            dist/SHA256SUMS

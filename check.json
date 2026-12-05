@@ -1,13 +1,11 @@
 {
-  "version": "0.1.18",
-  "build": 19,
-  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.10/app-release.apk",
+  "version": "0.1.19",
+  "build": 20,
+  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.19/app-release.apk",
   "changelog": [
-    "Home feed now runs the module WebView on device (fixed blank Home).",
-    "Renamed the app to Synthra.",
-    "First-run download location chooser (Downloads folder or app storage).",
-    "Home feed no longer blanks when one module fails.",
-    "Download progress no longer shows a misleading 0 MB.",
-    "Cached download root path in Downloads screen."
+    "Releases now ship per-ABI APKs (arm64, armv7, x86_64) next to the universal one, so the download is about 40% smaller and less likely to arrive truncated.",
+    "Every APK is verified with apksigner in CI and published with SHA256SUMS.",
+    "Home feed runs the module WebView on device (fixed blank Home).",
+    "Named Synthra with a first-run download location chooser."
   ]
 }
