@@ -408,6 +408,10 @@ class AppState extends ChangeNotifier {
   /// back to app storage when a path is unusable, which would look like the
   /// setting being ignored. Better to say so at pick time.
   Future<String?> _pickDownloadFolder(BuildContext context) async {
+    // Deliberately the deprecated path-based picker: downloads are written with
+    // dart:io, so a real directory path is needed, not the content:// tree URI
+    // that pickDirectory() returns.
+    // ignore: deprecated_member_use
     final picked = await FilePicker.getDirectoryPath(
       dialogTitle: 'Choose a download folder',
     );

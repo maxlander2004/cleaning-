@@ -1,7 +1,7 @@
 name: synthra_player
 description: Module-driven media player for the Synthetiq module catalogue.
 publish_to: 'none'
-version: 0.1.22+23
+version: 0.1.23+24
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
@@ -39,15 +39,17 @@ dependencies:
   webview_flutter: ^4.10.0
 
   # misc
-  package_info_plus: ^8.1.1
+  package_info_plus: ^10.2.2
   url_launcher: ^6.3.1
   open_file: ^3.5.10
   intl: ^0.19.0
 
   # The download folder is chosen with the phone's own folder picker (SAF)
   # instead of a typed path, so downloads land where the user expects without
-  # anyone copying a path by hand.
-  file_picker: ^11.0.3
+  # anyone copying a path by hand. 13.x is required: 11.x still applied the
+  # Kotlin Gradle Plugin itself, which Flutter 3.50's built-in Kotlin no longer
+  # compiles (the release build failed on a missing FilePickerPlugin class).
+  file_picker: ^13.4.1
   # Android only allows writing outside the app's own storage with "All files
   # access"; this asks for that one switch and explains it.
   permission_handler: 12.0.1

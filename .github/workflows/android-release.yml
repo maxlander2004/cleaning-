@@ -22,8 +22,16 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # Pinned, not `channel: stable`. Flutter 3.50 generates an AGP 9 scaffold
+      # whose built-in Kotlin can no longer compile plugins that still apply the
+      # Kotlin Gradle Plugin themselves (package_info_plus, which media_kit's
+      # wakelock plugin pulls in, is one of them), so the release failed with
+      # "cannot find symbol PackageInfoPlugin". 3.47.9 is the last stable that
+      # builds this dependency set; move the pin forward once those plugins
+      # ship built-in-Kotlin support.
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.47.9'
           channel: stable
           cache: true
 
@@ -108,6 +116,7 @@ jobs:
 
       - name: Resolve dependencies
         run: flutter pub get
+
 
       # Advisory only: the source has never been analyzed on a Flutter SDK, so a
       # failure here is information, not a release gate.
