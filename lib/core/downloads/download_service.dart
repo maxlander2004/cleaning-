@@ -116,6 +116,8 @@ class DownloadService {
     if (source.url.isEmpty) {
       throw DownloadException('That source has no URL to download.');
     }
+    // Treat any .m3u8 URL as HLS even when the module forgot to set type.
+    final isHls = source.isHls || source.url.toLowerCase().contains('.m3u8');
 
           final label = [source.quality, source.serverName, request.title]
         .where((s) => s != null && s.toString().trim().isNotEmpty)
@@ -123,7 +125,7 @@ class DownloadService {
     final probe = await probeSize(
       url: source.url,
       headers: source.headers,
-      isHls: source.isHls,
+      isHls: isHls,
       label: label,
     );
     var bytesTotal = probe.total;
@@ -152,7 +154,7 @@ class DownloadService {
       moduleId: request.moduleId,
       title: request.title,
       url: source.url,
-      kind: source.isHls ? 'hls' : 'file',
+      kind: isHls ? 'hls' : 'file',
       quality: quality,
       bytesTotal: bytesTotal,
       totalIsEstimate: totalIsEstimate,
@@ -621,6 +623,21 @@ class DownloadService {
       await for (final chunk in body.stream) {
         sink.add(chunk);
         done += chunk.length;
+        // Stop as soon as the known Content-Length/Range total is reached.
+        if (total > 0 && done >= total) {
+          await progress(done, total);
+          break;
+        }
+        // Unknown size: enforce a hard upper bound to avoid infinite loops.
+        if (total <= 0) {
+          final cap = _maxBytesFor(entry);
+          if (done > cap) {
+            throw DownloadException(
+              'Download exceeded the allowed size '
+              '(${_formatBytes(cap)}) without a known end.',
+            );
+          }
+        }
         await progress(done, total);
       }
     } finally {
@@ -847,8 +864,9 @@ class DownloadService {
     String url,
     File target,
     Map<String, String> headers,
-    CancelToken token,
-  ) async {
+    CancelToken token, {
+    int maxBytes = 1024 * 1024 * 1024,
+  }) async {
     final h = _mergedHeaders(headers, url);
     final response = await _dio.get<ResponseBody>(
       url,
@@ -865,9 +883,26 @@ class DownloadService {
     if (ct.toLowerCase().contains('text/html')) {
       throw DownloadException('Server returned an HTML page instead of media.');
     }
+    if (ct.toLowerCase().contains('mpegurl') ||
+        url.toLowerCase().contains('.m3u8')) {
+      throw DownloadException(
+        'This URL is an HLS playlist and cannot be saved as a single file.',
+      );
+    }
     final sink = target.openWrite();
+    var done = 0;
+    final cap = maxBytes;
     await for (final chunk in body.stream) {
       sink.add(chunk);
+      done += chunk.length;
+      if (done > cap) {
+        await sink.flush();
+        await sink.close();
+        throw DownloadException(
+          'Download exceeded the allowed size '
+          '(${_formatBytes(cap)}) without a known end.',
+        );
+      }
     }
     await sink.flush();
     await sink.close();
@@ -951,6 +986,11 @@ class DownloadService {
     final extension = entry.kind == 'hls' ? 'ts' : 'mp4';
     return '${entry.id ?? DateTime.now().millisecondsSinceEpoch}'
         '_$stem.$extension';
+  }
+
+  static int _maxBytesFor(DownloadEntry entry) {
+    final isEpisode = entry.key.split(':').length >= 3;
+    return isEpisode ? 600 * 1024 * 1024 : 1024 * 1024 * 1024;
   }
 
   static String _formatBytes(int bytes) {
