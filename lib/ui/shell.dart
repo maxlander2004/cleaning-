@@ -117,9 +117,18 @@ class _ShellState extends State<Shell> {
               SettingsScreen(),
             ],
           ),
-          // Keep the active module's WebView attached to the tree: an
-          // unattached WebView never executes its JavaScript.
-          const _WebViewHost(),
+          // Keep the active module's WebView attached and painted: an Offstage
+          // or fully transparent (opacity 0) WebView is never composed on
+          // Android, so its JavaScript never ran and every module call sat
+          // until its timeout. One pixel in the corner is enough to run it and
+          // invisible even if a device falls back to hybrid composition.
+          Positioned(
+            left: 0,
+            top: 0,
+            width: 1,
+            height: 1,
+            child: const _WebViewHost(),
+          ),
         ],
       ),
       bottomNavigationBar: NavigationBar(
@@ -172,16 +181,7 @@ class _WebViewHost extends StatelessWidget {
       controller = runtime.engine?.controller;
     }
     if (controller == null) return const SizedBox.shrink();
-    // Keep the WebView in the tree (and on-screen enough to run) without
-    // painting it: an Offstage WebView never executes its JavaScript on
-    // Android, which left the home feed empty.
-    return Opacity(
-      opacity: 0,
-      child: SizedBox(
-        width: 1,
-        height: 1,
-        child: WebViewWidget(controller: controller),
-      ),
-    );
+    // Painted (unlike Opacity(0)) and never in the way of a touch.
+    return IgnorePointer(child: WebViewWidget(controller: controller));
   }
 }

@@ -84,11 +84,38 @@ class WebviewJsEngine {
           },
         ),
       );
-    try {
-      await controller.loadHtmlString(
-        _shellHtml,
-        baseUrl: 'https://module.synthetiq.invalid/',
+    // Both awaits are bounded: the old code only timed the page-finished wait,
+    // so a loadHtmlString() that never completed left Home on its skeleton
+    // forever with no error to show.
+    //
+    // The first call can also race the platform view: the controller exists
+    // before the host widget has created the native WebView, and Android then
+    // rejects the load. Retrying briefly covers that gap instead of failing
+    // the whole module on the first frame.
+    Object? lastError;
+    var started = false;
+    for (var attempt = 0; attempt < 12 && !started; attempt++) {
+      try {
+        await controller
+            .loadHtmlString(
+              _shellHtml,
+              baseUrl: 'https://module.synthetiq.invalid/',
+            )
+            .timeout(_pageTimeout);
+        started = true;
+      } on TimeoutException {
+        throw ModuleRuntimeException('The WebView did not finish starting.');
+      } on Object catch (error) {
+        lastError = error;
+        await Future<void>.delayed(Duration(milliseconds: 100 * (attempt + 1)));
+      }
+    }
+    if (!started) {
+      throw ModuleRuntimeException(
+        'The WebView could not start: ${lastError ?? 'unknown error'}',
       );
+    }
+    try {
       await _pageReady.future.timeout(_pageTimeout);
     } on TimeoutException {
       throw ModuleRuntimeException('The WebView did not finish starting.');
@@ -305,7 +332,7 @@ class WebviewJsEngine {
   static const String _shellHtml = r'''
 <!doctype html>
 <html>
-<head><meta charset="utf-8"></head>
+<head><meta charset="utf-8"><style>html,body{margin:0;padding:0;background:#0B0C10;}</style></head>
 <body>
 <script>
 (function () {

@@ -28,6 +28,7 @@ class _HomeScreenState extends State<HomeScreen> {
   int _loadToken = 0;
 
   PluginManager? _manager;
+  String? _activeId;
 
   @override
   void initState() {
@@ -43,10 +44,18 @@ class _HomeScreenState extends State<HomeScreen> {
       _manager?.removeListener(_onManagerChanged);
       _manager = m;
       _manager!.addListener(_onManagerChanged);
+      _activeId = m.active?.id;
     }
   }
 
+  /// Reloads only when the active module actually changes. Reloading on every
+  /// manager notification re-entered _load() while the previous load was still
+  /// running, so the newest token always cancelled the one that would have
+  /// produced content and Home never left its skeleton.
   void _onManagerChanged() {
+    final next = _manager?.active?.id;
+    if (next == _activeId) return;
+    _activeId = next;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _load();
     });
@@ -62,16 +71,18 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _load() async {
     final token = ++_loadToken;
     final manager = context.read<PluginManager>();
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     final sections = await manager.loadSections();
     if (!mounted || token != _loadToken) return;
-    // loadSections reports its own error via manager; mirror it.
     setState(() {
       _sections = sections;
       _loading = false;
+      // loadSections reports its own error via manager; mirror it.
       _error = manager.error;
     });
   }

@@ -73,28 +73,40 @@ class PluginManager extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Loads the active plugin's sections, reporting loading/error state.
-  Future<List<HomeSection>> loadSections() async {
+  /// Loads the active plugin's sections.
+  ///
+  /// This deliberately does **not** call `notifyListeners()`. Home listens to
+  /// this manager and reloads when the active plugin changes; notifying from
+  /// here made every load trigger another load (loadSections -> notify ->
+  /// HomeScreen._load -> loadSections ...), and because each new load bumped
+  /// Home's load token, no load ever got to publish its result: the skeleton
+  /// stayed on screen forever.
+  ///
+  /// [timeout] is an outer bound on top of the runtime's own deadlines, so a
+  /// stuck module can never leave Home loading indefinitely.
+  Future<List<HomeSection>> loadSections({
+    Duration timeout = const Duration(seconds: 75),
+  }) async {
     final plugin = active;
     if (plugin == null) {
       _error = null;
       _loading = false;
-      notifyListeners();
       return const <HomeSection>[];
     }
     _loading = true;
     _error = null;
-    notifyListeners();
     try {
-      final sections = await plugin.getHomeSections();
+      final sections = await plugin.getHomeSections().timeout(timeout);
       _loading = false;
       _error = null;
-      notifyListeners();
       return sections;
+    } on TimeoutException {
+      _loading = false;
+      _error = 'The module did not answer within ${timeout.inSeconds} seconds.';
+      return const <HomeSection>[];
     } on Object catch (e) {
       _loading = false;
       _error = e.toString();
-      notifyListeners();
       return const <HomeSection>[];
     }
   }

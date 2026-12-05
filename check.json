@@ -1,11 +1,10 @@
 {
-  "version": "0.1.19",
-  "build": 20,
-  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.19/app-release.apk",
+  "version": "0.1.20",
+  "build": 21,
+  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.20/app-release.apk",
   "changelog": [
-    "Releases now ship per-ABI APKs (arm64, armv7, x86_64) next to the universal one, so the download is about 40% smaller and less likely to arrive truncated.",
-    "Every APK is verified with apksigner in CI and published with SHA256SUMS.",
-    "Home feed runs the module WebView on device (fixed blank Home).",
-    "Named Synthra with a first-run download location chooser."
+    "Home no longer sits on its skeleton forever: loading the module feed used to re-trigger itself in a loop, so no result was ever shown.",
+    "The module WebView now runs as a real painted Android view; an invisible one never executed the module's JavaScript.",
+    "Home shows a readable error instead of endless placeholders if a module cannot answer."
   ]
 }
