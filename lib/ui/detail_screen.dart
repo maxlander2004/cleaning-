@@ -73,6 +73,9 @@ class _DetailScreenState extends State<DetailScreen> {
       }
       final chosen = await _pickSource(sources);
       if (chosen == null || !mounted) return;
+      final epIndex = episode == null
+          ? 0
+          : (_detail?.episodes.indexOf(episode) ?? 0);
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => PlayerScreen(
@@ -80,6 +83,8 @@ class _DetailScreenState extends State<DetailScreen> {
             item: widget.item,
             episode: episode,
             source: chosen,
+            episodes: _detail?.episodes,
+            episodeIndex: epIndex,
           ),
         ),
       );

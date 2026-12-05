@@ -13,6 +13,7 @@ import '../core/app_state.dart';
 import '../core/db/app_database.dart';
 import '../core/feature_flags.dart';
 import '../core/models.dart';
+import 'player_controls.dart';
 import 'widgets.dart';
 
 const Color _accent = Color(0xFF2979FF);
@@ -24,12 +25,16 @@ class PlayerScreen extends StatefulWidget {
     required this.item,
     required this.source,
     this.episode,
+    this.episodes,
+    this.episodeIndex,
   });
 
   final InstalledModule module;
   final MediaItem item;
   final StreamSource source;
   final Episode? episode;
+  final List<Episode>? episodes;
+  final int? episodeIndex;
 
   @override
   State<PlayerScreen> createState() => _PlayerScreenState();
@@ -45,15 +50,23 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   String? _error;
   bool _allowAutoRotate = false;
   final List<SubtitleTrack> _subtitleTracks = <SubtitleTrack>[];
-  int _selectedSubtitle = -1; // -1 = off
+  int _selectedSubtitle = -1;
+  final List<AudioTrack> _audioTracks = <AudioTrack>[];
+  int _selectedAudio = 0;
 
-  String get _itemId => widget.episode == null
-      ? widget.item.id
-      : '${widget.item.id}:${widget.episode!.id}';
+  late MediaItem _currentItem;
+  Episode? _currentEpisode;
+  late int _currentEpisodeIndex;
+  late List<Episode> _episodes;
+  bool _locked = false;
 
-  String get _titleText => widget.episode == null
-      ? widget.item.title
-      : '${widget.item.title} · ${widget.episode!.label}';
+  String get _itemId => _currentEpisode == null
+      ? _currentItem.id
+      : '${_currentItem.id}:${_currentEpisode!.id}';
+
+  String get _titleText => _currentEpisode == null
+      ? _currentItem.title
+      : '${_currentItem.title} · ${_currentEpisode!.label}';
 
   @override
   void initState() {
@@ -62,7 +75,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     _state = context.read<AppState>();
     _player = Player();
     _controller = VideoController(_player);
-    // Position/duration are plain fields now; no setState on every tick.
+    _currentItem = widget.item;
+    _currentEpisode = widget.episode;
+    _episodes = widget.episodes ?? const <Episode>[];
+    _currentEpisodeIndex = widget.episodeIndex ?? 0;
     _player.stream.position.listen((v) {
       _position = v;
     });
@@ -72,6 +88,14 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     _player.stream.error.listen((m) {
       if (mounted) setState(() => _error = m);
     });
+    _player.stream.completed.listen((completed) {
+      if (completed && mounted && _episodes.isNotEmpty) {
+        final next = _currentEpisodeIndex + 1;
+        if (next < _episodes.length) {
+          unawaited(_switchEpisode(next));
+        }
+      }
+    });
     _saveTimer = Timer.periodic(
       const Duration(seconds: 5),
       (_) => _saveProgress(),
@@ -79,17 +103,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     unawaited(_loadSetting());
     unawaited(_applyOrientation());
     unawaited(WakelockPlus.enable());
-    if (kNewPlayerScreen) {
-      unawaited(_open());
-    } else {
-      _player.stream.position.listen((value) {
-        if (mounted) setState(() => _position = value);
-      });
-      _player.stream.duration.listen((value) {
-        if (mounted) setState(() => _duration = value);
-      });
-      unawaited(_open());
-    }
+    unawaited(_open());
   }
 
   Future<void> _loadSetting() async {
@@ -119,13 +133,13 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         Media(widget.source.url, httpHeaders: widget.source.headers),
         play: true,
       );
-      // Load external subtitles.
-      _subtitleTracks.clear();
-      for (final url in widget.source.subtitles) {
-        _subtitleTracks.add(SubtitleTrack.uri(url));
-      }
-      final resume =
-          await _state.resumeFor(widget.module.moduleId, _itemId);
+      _subtitleTracks
+        ..clear()
+        ..addAll(widget.source.subtitles.map(SubtitleTrack.uri));
+      _audioTracks
+        ..clear()
+        ..addAll(_player.state.tracks.audio);
+      final resume = await _state.resumeFor(widget.module.moduleId, _itemId);
       if (resume != null && resume > 5000) {
         await _player.seek(Duration(milliseconds: resume));
       }
@@ -135,23 +149,48 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     }
   }
 
+  Future<void> _switchEpisode(int newIndex) async {
+    if (newIndex < 0 || newIndex >= _episodes.length) return;
+    final state = _state;
+    setState(() => _busy = true);
+    try {
+      final runtime = await state.runtimeFor(widget.module);
+      final sources = await runtime.sources(_currentItem, episode: _episodes[newIndex]);
+      if (!mounted || sources.isEmpty) {
+        setState(() => _busy = false);
+        return;
+      }
+      final chosen = sources.first;
+      await _player.open(Media(chosen.url, httpHeaders: chosen.headers), play: true);
+      setState(() {
+        _currentEpisode = _episodes[newIndex];
+        _currentEpisodeIndex = newIndex;
+        _busy = false;
+      });
+    } on Object catch (e) {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  bool _busy = false;
+
   Future<void> _saveProgress() async {
     if (!mounted) return;
     if (_position.inMilliseconds < 5000) return;
     await _state.saveProgress(
       widget.module.moduleId,
-      widget.item.id,
+      _currentItem.id,
       _position.inMilliseconds,
       _duration.inMilliseconds,
-      episodeId: widget.episode?.id,
-      title: widget.episode == null
-          ? widget.item.title
-          : '${widget.item.title} - ${widget.episode!.title}',
-      subtitle: widget.episode?.label,
-      poster: widget.item.poster,
-      payload: jsonEncode(widget.item.toJson()),
-      season: widget.episode?.season,
-      episodeNumber: widget.episode?.number,
+      episodeId: _currentEpisode?.id,
+      title: _currentEpisode == null
+          ? _currentItem.title
+          : '${_currentItem.title} - ${_currentEpisode!.title}',
+      subtitle: _currentEpisode?.label,
+      poster: _currentItem.poster,
+      payload: jsonEncode(_currentItem.toJson()),
+      season: _currentEpisode?.season,
+      episodeNumber: _currentEpisode?.number,
       lastQuality: widget.source.quality,
       completed: _duration.inMilliseconds > 0 &&
           _position.inMilliseconds >= (_duration.inMilliseconds * 0.95).round(),
@@ -165,11 +204,11 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       await _state.queueDownload(
         moduleId: widget.module.moduleId,
         itemId: _itemId,
-        title: widget.episode == null
-            ? widget.item.title
-            : '${widget.item.title} - ${widget.episode!.title}',
+        title: _currentEpisode == null
+            ? _currentItem.title
+            : '${_currentItem.title} - ${_currentEpisode!.title}',
         source: widget.source,
-        poster: widget.item.poster,
+        poster: _currentItem.poster,
       );
       if (!mounted) return;
       showSnack(context, 'Queued for download.');
@@ -202,87 +241,11 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     super.dispose();
   }
 
-  Future<void> _applySubtitle(int index) async {
-    setState(() => _selectedSubtitle = index);
-    if (index < 0) {
-      await _player.setSubtitleTrack(SubtitleTrack.no());
-    } else if (index < _subtitleTracks.length) {
-      await _player.setSubtitleTrack(_subtitleTracks[index]);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     if (!kNewPlayerScreen) {
       return _buildLegacy();
     }
-    final data = MaterialVideoControlsThemeData(
-      volumeGesture: true,
-      brightnessGesture: true,
-      seekGesture: true,
-      seekOnDoubleTap: true,
-      seekOnDoubleTapLayoutTapsRatios: const [2, 1, 2],
-      speedUpOnLongPress: true,
-      speedUpFactor: 2.0,
-      controlsHoverDuration: const Duration(seconds: 3),
-      visibleOnMount: true,
-      seekBarPositionColor: _accent,
-      seekBarThumbColor: _accent,
-      topButtonBar: [
-        MaterialCustomButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: () => Navigator.of(context).maybePop(),
-        ),
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: Text(
-              _titleText,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: Colors.white, fontSize: 14),
-            ),
-          ),
-        ),
-        MaterialCustomButton(
-          icon: const Icon(Icons.download_outlined),
-          onPressed: _download,
-        ),
-      ],
-      bottomButtonBar: [
-        const MaterialPositionIndicator(),
-        const Spacer(),
-        // Aspect ratio button (Fit/Fill/Zoom) replaces fullscreen button.
-        MaterialCustomButton(
-          icon: const Icon(Icons.aspect_ratio),
-          onPressed: () {},
-        ),
-        MaterialCustomButton(
-          icon: const Icon(Icons.subtitles_outlined),
-          onPressed: () => _showSubtitleSheet(context),
-        ),
-      ],
-      primaryButtonBar: [
-        const Spacer(flex: 2),
-        MaterialCustomButton(
-          icon: const Icon(Icons.replay_10),
-          onPressed: () => _player.seek(
-            _position - const Duration(seconds: 10),
-          ),
-        ),
-        const Spacer(),
-        const MaterialPlayOrPauseButton(iconSize: 48.0),
-        const Spacer(),
-        MaterialCustomButton(
-          icon: const Icon(Icons.forward_10),
-          onPressed: () => _player.seek(
-            _position + const Duration(seconds: 10),
-          ),
-        ),
-        const Spacer(flex: 2),
-      ],
-    );
-
     return PopScope(
       canPop: true,
       onPopInvokedWithResult: (didPop, _) {
@@ -294,12 +257,39 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         body: Stack(
           children: [
             Positioned.fill(
-              child: MaterialVideoControlsTheme(
-                normal: data,
-                fullscreen: data,
-                child: Video(
-                  controller: _controller,
-                  fit: BoxFit.contain,
+              child: Video(
+                controller: _controller,
+                fit: BoxFit.contain,
+                controls: (vs) => SynthetiqControls(
+                  videoState: vs,
+                  player: _player,
+                  title: _currentItem.title,
+                  episodeLabel: _currentEpisode?.label,
+                  onBack: () => Navigator.of(context).maybePop(),
+                  onDownload: _download,
+                  episodes: _episodes,
+                  episodeIndex: _currentEpisodeIndex,
+                  onEpisodeChange: (i) => unawaited(_switchEpisode(i)),
+                  subtitleTracks: _subtitleTracks,
+                  selectedSubtitle: _selectedSubtitle,
+                  onSubtitleSelect: (i) {
+                    setState(() => _selectedSubtitle = i);
+                    if (i < 0) {
+                      _player.setSubtitleTrack(SubtitleTrack.no());
+                    } else if (i < _subtitleTracks.length) {
+                      _player.setSubtitleTrack(_subtitleTracks[i]);
+                    }
+                  },
+                  audioTracks: _audioTracks,
+                  selectedAudio: _selectedAudio,
+                  onAudioSelect: (i) {
+                    setState(() => _selectedAudio = i);
+                    if (i < _audioTracks.length) {
+                      _player.setAudioTrack(_audioTracks[i]);
+                    }
+                  },
+                  locked: _locked,
+                  onLockChanged: (v) => setState(() => _locked = v),
                 ),
               ),
             ),
@@ -313,11 +303,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(
-                            _error!,
-                            style: const TextStyle(color: Colors.redAccent),
-                            textAlign: TextAlign.center,
-                          ),
+                          Text(_error!, style: const TextStyle(color: Colors.redAccent), textAlign: TextAlign.center),
                           const SizedBox(height: 12),
                           Row(
                             mainAxisSize: MainAxisSize.min,
@@ -341,35 +327,12 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                   ),
                 ),
               ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _showSubtitleSheet(BuildContext context) {
-    showModalBottomSheet<void>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              title: const Text('Off'),
-              trailing: _selectedSubtitle == -1 ? const Icon(Icons.check) : null,
-              onTap: () {
-                Navigator.pop(ctx);
-                unawaited(_applySubtitle(-1));
-              },
-            ),
-            for (var i = 0; i < _subtitleTracks.length; i++)
-              ListTile(
-                title: Text('Track ${i + 1}'),
-                trailing: _selectedSubtitle == i ? const Icon(Icons.check) : null,
-                onTap: () {
-                  Navigator.pop(ctx);
-                  unawaited(_applySubtitle(i));
-                },
+            if (_busy)
+              const Positioned.fill(
+                child: ColoredBox(
+                  color: Colors.black54,
+                  child: Center(child: CircularProgressIndicator()),
+                ),
               ),
           ],
         ),
@@ -384,23 +347,14 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         backgroundColor: Colors.black,
         title: Text(_titleText, maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
-          IconButton(
-            tooltip: 'Download',
-            icon: const Icon(Icons.download_outlined),
-            onPressed: _download,
-          ),
+          IconButton(tooltip: 'Download', icon: const Icon(Icons.download_outlined), onPressed: _download),
         ],
       ),
       body: Column(
         children: [
-          Expanded(
-            child: Video(controller: _controller, controls: MaterialVideoControls),
-          ),
+          Expanded(child: Video(controller: _controller, controls: MaterialVideoControls)),
           if (_error != null)
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Text(_error!, style: const TextStyle(color: Colors.redAccent, fontSize: 12)),
-            ),
+            Padding(padding: const EdgeInsets.all(12), child: Text(_error!, style: const TextStyle(color: Colors.redAccent, fontSize: 12))),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: Row(
@@ -410,9 +364,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 12),
                     child: LinearProgressIndicator(
-                      value: _duration.inMilliseconds <= 0
-                          ? 0
-                          : (_position.inMilliseconds / _duration.inMilliseconds).clamp(0.0, 1.0),
+                      value: _duration.inMilliseconds <= 0 ? 0 : (_position.inMilliseconds / _duration.inMilliseconds).clamp(0.0, 1.0),
                       minHeight: 2,
                     ),
                   ),
