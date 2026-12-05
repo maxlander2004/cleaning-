@@ -31,6 +31,7 @@ dependencies:
   media_kit: ^1.1.10
   media_kit_video: ^1.2.5
   media_kit_libs_video: ^1.0.5
+  wakelock_plus: ^1.2.8
 
   # module runtime
   # Android's own WebView runs the Contract V4 scripts; there is no native
