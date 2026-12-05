@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
@@ -87,13 +88,27 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (_position.inMilliseconds < 5000) return;
     await _state.saveProgress(
       widget.module.moduleId,
-      _itemId,
+      widget.item.id,
       _position.inMilliseconds,
       _duration.inMilliseconds,
+      episodeId: widget.episode?.id,
+      title: widget.episode == null
+          ? widget.item.title
+          : '${widget.item.title} - ${widget.episode!.title}',
+      subtitle: widget.episode?.label,
+      poster: widget.item.poster,
+      payload: jsonEncode(widget.item.toJson()),
+      season: widget.episode?.season,
+      episodeNumber: widget.episode?.number,
+      lastQuality: widget.source.quality,
+      completed: _duration.inMilliseconds > 0 &&
+          _position.inMilliseconds >= (_duration.inMilliseconds * 0.95).round(),
     );
   }
 
   Future<void> _download() async {
+    if (!await _state.ensureDownloadLocation(context)) return;
+    if (!mounted) return;
     try {
       await _state.queueDownload(
         moduleId: widget.module.moduleId,
@@ -102,6 +117,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
             ? widget.item.title
             : '${widget.item.title} - ${widget.episode!.title}',
         source: widget.source,
+        poster: widget.item.poster,
       );
       if (!mounted) return;
       showSnack(context, 'Queued for download.');

@@ -34,6 +34,7 @@ class DownloadRequest {
     this.directory = '',
     this.quality = 'auto',
     this.wifiOnly = false,
+    this.poster,
   });
 
   final String itemKey;
@@ -43,6 +44,7 @@ class DownloadRequest {
   final String directory;
   final String quality;
   final bool wifiOnly;
+  final String? poster;
 }
 
 /// A serial download queue.
@@ -56,7 +58,10 @@ class DownloadService {
         _dio = dio ??
             Dio(BaseOptions(
               connectTimeout: const Duration(seconds: 20),
-              headers: const {'User-Agent': 'VesperPlayer/0.1'},
+              headers: const {
+                'User-Agent':
+                    'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+              },
               followRedirects: true,
             ));
 
@@ -118,6 +123,9 @@ class DownloadService {
       bytesTotal: bytesTotal,
       headers: source.headers,
       createdAt: DateTime.now(),
+      wifiOnly: request.wifiOnly,
+      directory: request.directory,
+      poster: request.poster,
     ));
     if (id > 0) {
       _wifiOnlyById[id] = request.wifiOnly;
@@ -194,10 +202,20 @@ class DownloadService {
       cancel(id);
       await _db.deleteDownload(id);
     }
+    // Remove the whole job folder.
     final path = entry.localPath;
     if (path != null && path.isNotEmpty) {
       final file = File(path);
-      if (await file.exists()) await file.delete();
+      final dir = file.parent;
+      if (await dir.exists()) {
+        try {
+          await dir.delete(recursive: true);
+        } catch (_) {
+          if (await file.exists()) await file.delete();
+        }
+      } else if (await file.exists()) {
+        await file.delete();
+      }
     }
     _changes.add(null);
   }
@@ -206,16 +224,23 @@ class DownloadService {
   /// space after a database reset or a failed unzip.
   Future<int> pruneOrphans() async {
     final root = await downloadRoot();
-    final known = {
-      for (final entry in await _db.downloads())
-        if (entry.localPath != null) entry.localPath!,
-    };
+    final knownDirs = <String>{};
+    for (final entry in await _db.downloads()) {
+      if (entry.localPath != null && entry.localPath!.isNotEmpty) {
+        knownDirs.add(File(entry.localPath!).parent.path);
+      }
+    }
     var removed = 0;
     await for (final entity in root.list(followLinks: false)) {
-      if (entity is! File) continue;
-      if (known.contains(entity.path)) continue;
-      await entity.delete();
-      removed++;
+      if (entity is Directory) {
+        if (knownDirs.contains(entity.path)) continue;
+        await entity.delete(recursive: true);
+        removed++;
+      } else if (entity is File) {
+        if (knownDirs.any((d) => entity.path.startsWith(d))) continue;
+        await entity.delete();
+        removed++;
+      }
     }
     return removed;
   }
@@ -228,7 +253,7 @@ class DownloadService {
         final next = await _db.nextQueued();
         if (next == null) break;
         final id = next.id;
-        if (id != null && (_wifiOnlyById[id] ?? false)) {
+        if (id != null && (next.wifiOnly || (_wifiOnlyById[id] ?? false))) {
           if (!await _isWifi()) {
             await _waitUntilWifi();
             continue;
@@ -269,7 +294,7 @@ class DownloadService {
 
     try {
       final baseRoot = await downloadRoot();
-      final overrideDir = (_directoryById[id] ?? '').trim();
+      final overrideDir = (entry.directory ?? _directoryById[id] ?? '').trim();
       Directory root;
       try {
         root = overrideDir.isNotEmpty ? Directory(overrideDir) : baseRoot;
@@ -292,11 +317,14 @@ class DownloadService {
         _changes.add(null);
       }
 
+      DateTime _lastProgress = DateTime.fromMillisecondsSinceEpoch(0);
       Future<void> progress(int done, int total) async {
-        if (total == current.bytesTotal &&
-            (done - current.bytesDone).abs() < 512 * 1024) {
+        final now = DateTime.now();
+        if (now.difference(_lastProgress).inMilliseconds < 500 &&
+            done < total) {
           return;
         }
+        _lastProgress = now;
         current = current.copyWith(bytesDone: done, bytesTotal: total);
         await _db.updateDownload(current);
         _changes.add(null);
@@ -365,8 +393,9 @@ class DownloadService {
     final id = entry.id;
     var existing = await target.exists() ? await target.length() : 0;
     final storedMeta = id == null ? null : _resumeMetadata[id];
+    final baseHeaders = _mergedHeaders(entry.headers, entry.url);
     final requestHeaders = <String, String>{
-      ...entry.headers,
+      ...baseHeaders,
       if (existing > 0) 'Range': 'bytes=$existing-',
       if (existing > 0 && storedMeta != null) 'If-Range': storedMeta,
     };
@@ -396,6 +425,10 @@ class DownloadService {
       throw DownloadException('Download range not satisfiable (416).');
     }
     if (body == null) throw DownloadException('Empty response body.');
+    final ct = response.headers.value('content-type') ?? '';
+    if (ct.toLowerCase().contains('text/html')) {
+      throw DownloadException('Server returned an HTML page instead of media.');
+    }
 
     final newMeta = response.headers.value('etag') ??
         response.headers.value('last-modified');
@@ -438,24 +471,34 @@ class DownloadService {
     }
   }
 
-  /// HLS: pick the highest-bandwidth variant, then concatenate its segments.
-  /// Encrypted playlists are refused, because a file nobody can decrypt is not
-  /// a download.
+  /// HLS: pick the highest-bandwidth variant, then download its segments with
+  /// small concurrency, skip already-downloaded ones, and finally merge into a
+  /// single file. Encrypted playlists are refused.
   Future<String> _downloadHls(
     DownloadEntry entry,
     Directory jobDir,
     CancelToken token,
     Future<void> Function(int done, int total) progress,
   ) async {
-    final headers = {...entry.headers};
+    final headers = _mergedHeaders(entry.headers, entry.url);
     final fetchedMaster = await _fetchText(entry.url, headers, token);
     var playlistUrl = fetchedMaster.url;
     var text = fetchedMaster.text;
 
+    // Size estimate from master BANDWIDTH if available.
+    int? bandwidth;
     if (text.contains('#EXT-X-STREAM-INF')) {
-      final variant = _pickVariant(text, entry.quality);
-      if (variant != null) {
-        playlistUrl = _resolve(playlistUrl, variant);
+      final variantUri = _pickVariant(text, entry.quality);
+      // find bandwidth for chosen variant
+      for (final line in text.split('\n')) {
+        if (!line.startsWith('#EXT-X-STREAM-INF')) continue;
+        if (variantUri != null && line.contains(variantUri)) {
+          final m = RegExp(r'BANDWIDTH=(\d+)').firstMatch(line);
+          bandwidth = int.tryParse(m?.group(1) ?? '');
+        }
+      }
+      if (variantUri != null) {
+        playlistUrl = _resolve(playlistUrl, variantUri);
         final fetchedVariant = await _fetchText(playlistUrl, headers, token);
         playlistUrl = fetchedVariant.url;
         text = fetchedVariant.text;
@@ -469,6 +512,24 @@ class DownloadService {
       );
     }
 
+    // EXTINF durations for estimate.
+    final durations = <double>[];
+    for (final line in text.split('\n')) {
+      final t = line.trim();
+      if (t.startsWith('#EXTINF')) {
+        final m = RegExp(r'#EXTINF:([0-9.]+)').firstMatch(t);
+        durations.add(double.tryParse(m?.group(1) ?? '') ?? 0);
+      }
+    }
+    final totalDuration = durations.fold<double>(0, (a, b) => a + b);
+    int estimatedTotal = 0;
+    if (bandwidth != null && bandwidth > 0 && totalDuration > 0) {
+      estimatedTotal = (bandwidth / 8 * totalDuration).round();
+    }
+    if (estimatedTotal > 0) {
+      // store estimate in current via progress later
+    }
+
     final segments = <String>[];
     for (final line in text.split('\n')) {
       final trimmed = line.trim();
@@ -479,48 +540,161 @@ class DownloadService {
       throw DownloadException('The playlist listed no segments.');
     }
 
-    // Write segments and rewrite playlist with relative paths.
-    final rewritten = StringBuffer();
-    var segmentIndex = 0;
-    final segmentFiles = <String>[];
+    // Init segment for fMP4.
+    String? initUri;
     for (final line in text.split('\n')) {
-      final trimmed = line.trim();
-      if (trimmed.isEmpty) {
-        rewritten.writeln();
-        continue;
+      final t = line.trim();
+      if (t.startsWith('#EXT-X-MAP')) {
+        final m = RegExp(r'URI="([^"]+)"').firstMatch(t);
+        if (m != null) initUri = _resolve(playlistUrl, m.group(1)!);
       }
-      if (trimmed.startsWith('#')) {
-        rewritten.writeln(trimmed);
-        continue;
+    }
+    final isFmp4 = initUri != null;
+
+    // Download segments with concurrency 3, skipping existing non-empty files.
+    final segmentFiles = <String>[];
+    final initFile = File(p.join(jobDir.path, 'init.mp4'));
+    if (isFmp4 && initUri != null) {
+      if (!await initFile.exists() || await initFile.length() == 0) {
+        await _downloadOne(initUri, initFile, headers, token);
       }
-      final fileName = 'segment_$segmentIndex.ts';
-      segmentFiles.add(fileName);
-      final file = File(p.join(jobDir.path, fileName));
-      final response = await _dio.get<ResponseBody>(
-        _resolve(playlistUrl, trimmed),
-        cancelToken: token,
-        options: Options(
-          responseType: ResponseType.stream,
-          headers: {...headers, 'Referer': playlistUrl},
-        ),
-      );
-      final body = response.data;
-      if (body != null) {
-        final sink = file.openWrite();
-        await for (final chunk in body.stream) {
-          sink.add(chunk);
-        }
-        await sink.flush();
-        await sink.close();
-      }
-      rewritten.writeln(fileName);
-      segmentIndex++;
-      await progress(segmentIndex, segments.length);
     }
 
+    int doneBytes = 0;
+    // count already done
+    for (var i = 0; i < segments.length; i++) {
+      final f = File(p.join(jobDir.path, 'segment_$i.ts'));
+      if (await f.exists() && await f.length() > 0) {
+        doneBytes += await f.length();
+        segmentFiles.add('segment_$i.ts');
+      } else {
+        segmentFiles.add('segment_$i.ts');
+      }
+    }
+
+    // concurrency pool
+    var completed = 0;
+    final total = segments.length;
+    // refine estimate after 3 segments
+    var realSegmentSizes = <int>[];
+    Future<void> downloadSeg(int i) async {
+      final f = File(p.join(jobDir.path, 'segment_$i.ts'));
+      if (await f.exists() && await f.length() > 0) {
+        completed++;
+        await progress(doneBytes, estimatedTotal > 0 ? estimatedTotal : 1);
+        return;
+      }
+      await _downloadOne(segments[i], f, headers, token);
+      final sz = await f.length();
+      realSegmentSizes.add(sz);
+      doneBytes += sz;
+      completed++;
+      if (realSegmentSizes.length == 3 && estimatedTotal > 0) {
+        final avg = realSegmentSizes.reduce((a, b) => a + b) / realSegmentSizes.length;
+        estimatedTotal = (avg * total).round();
+      }
+      await progress(doneBytes, estimatedTotal > 0 ? estimatedTotal : doneBytes);
+    }
+
+    // run with concurrency 3
+    final queue = List<int>.generate(total, (i) => i);
+    final workers = <Future<void>>[];
+    Future<void> worker() async {
+      while (queue.isNotEmpty) {
+        final i = queue.removeAt(0);
+        await downloadSeg(i);
+      }
+    }
+    for (var w = 0; w < 3; w++) {
+      workers.add(worker());
+    }
+    await Future.wait(workers);
+
+    // Merge into single file.
+    final mergedPath = p.join(jobDir.path, 'merged.ts');
+    // decide extension
+    final mergedFile = File(isFmp4
+        ? p.join(jobDir.path, 'merged.mp4')
+        : p.join(jobDir.path, 'merged.ts'));
+    final sink = mergedFile.openWrite();
+    if (isFmp4) {
+      if (await initFile.exists()) {
+        sink.add(await initFile.readAsBytes());
+      }
+    }
+    for (var i = 0; i < total; i++) {
+      final f = File(p.join(jobDir.path, 'segment_$i.ts'));
+      if (await f.exists()) {
+        sink.add(await f.readAsBytes());
+      }
+    }
+    await sink.flush();
+    await sink.close();
+
+    // cleanup segment files + init
+    for (var i = 0; i < total; i++) {
+      final f = File(p.join(jobDir.path, 'segment_$i.ts'));
+      if (await f.exists()) await f.delete();
+    }
+    if (await initFile.exists()) await initFile.delete();
+    // remove merged.ts leftover if any
+    final leftover = File(p.join(jobDir.path, 'merged.ts'));
+    if (isFmp4 && await leftover.exists()) await leftover.delete();
+    if (!isFmp4) {
+      final mp4left = File(p.join(jobDir.path, 'merged.mp4'));
+      if (await mp4left.exists()) await mp4left.delete();
+    }
+
+    // write index.m3u8 pointing to merged file? Not needed; localPath is merged.
     final indexFile = File(p.join(jobDir.path, 'index.m3u8'));
-    await indexFile.writeAsString(rewritten.toString(), flush: true);
-    return indexFile.path;
+    if (await indexFile.exists()) await indexFile.delete();
+
+    return mergedFile.path;
+  }
+
+  Map<String, String> _mergedHeaders(Map<String, String> pluginHeaders, String url) {
+    final result = Map<String, String>.from(pluginHeaders);
+    final uri = Uri.tryParse(url);
+    result.putIfAbsent('Referer', () => url);
+    if (uri != null) {
+      result.putIfAbsent('Origin', () => '${uri.scheme}://${uri.host}');
+    }
+    result.putIfAbsent(
+      'User-Agent',
+      () =>
+          'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+    );
+    return result;
+  }
+
+  Future<void> _downloadOne(
+    String url,
+    File target,
+    Map<String, String> headers,
+    CancelToken token,
+  ) async {
+    final h = _mergedHeaders(headers, url);
+    final response = await _dio.get<ResponseBody>(
+      url,
+      cancelToken: token,
+      options: Options(
+        responseType: ResponseType.stream,
+        headers: h,
+        validateStatus: (s) => s != null && (s == 200 || s == 206),
+      ),
+    );
+    final body = response.data;
+    if (body == null) throw DownloadException('Empty response body.');
+    final ct = response.headers.value('content-type') ?? '';
+    if (ct.toLowerCase().contains('text/html')) {
+      throw DownloadException('Server returned an HTML page instead of media.');
+    }
+    final sink = target.openWrite();
+    await for (final chunk in body.stream) {
+      sink.add(chunk);
+    }
+    await sink.flush();
+    await sink.close();
   }
 
   Future<({String text, String url})> _fetchText(
@@ -528,14 +702,21 @@ class DownloadService {
     Map<String, String> headers,
     CancelToken token,
   ) async {
+    final h = _mergedHeaders(headers, url);
     final response = await _dio.get<String>(
       url,
       cancelToken: token,
       options: Options(
         responseType: ResponseType.plain,
-        headers: {...headers, 'Referer': url},
+        headers: h,
+        validateStatus: (s) => s != null && (s == 200 || s == 206),
       ),
     );
+    final status = response.statusCode ?? 0;
+    if (status == 401) throw DownloadException('Server refused the download (401).');
+    if (status == 403) throw DownloadException('Server refused the download (403).');
+    if (status == 404) throw DownloadException('Link expired (404).');
+    if (status == 410) throw DownloadException('Link expired (410).');
     final finalUrl = response.realUri?.toString() ?? url;
     return (text: response.data ?? '', url: finalUrl);
   }

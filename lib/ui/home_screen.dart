@@ -1,14 +1,17 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
+import '../core/feature_flags.dart';
 import '../core/db/app_database.dart';
 import '../core/models.dart';
 import '../core/plugin/plugin.dart';
 import '../core/plugin/plugin_manager.dart';
 import 'detail_screen.dart';
+import 'player_screen.dart';
 import 'floating_plugin_switcher.dart';
 import 'section_screen.dart';
 import 'settings_screen.dart';
@@ -131,6 +134,61 @@ class _HomeScreenState extends State<HomeScreen> {
     showSnack(context, '${item.title} added to your library.');
   }
 
+  Future<void> _openContinueWatching(ContinueWatchingEntry entry) async {
+    final state = context.read<AppState>();
+    final module = state.installed.where((m) => m.moduleId == entry.moduleId).firstOrNull;
+    if (module == null) {
+      showSnack(context, 'Plugin not installed for this title.');
+      return;
+    }
+    MediaItem item;
+    try {
+      item = MediaItem.fromJson(
+          jsonDecode(entry.payload ?? '{}') as Map<String, dynamic>);
+    } catch (_) {
+      item = MediaItem(id: entry.itemId, title: entry.title, poster: entry.poster);
+    }
+    Episode? episode;
+    if (entry.episodeJson != null) {
+      try {
+        episode = Episode.fromJson(
+            jsonDecode(entry.episodeJson!) as Map<String, dynamic>);
+      } catch (_) {}
+    }
+    try {
+      final runtime = await state.runtimeFor(module);
+      final sources = await runtime.sources(item, episode: episode);
+      if (!mounted) return;
+      if (sources.isEmpty) {
+        showSnack(context, 'The module returned no playable sources.');
+        return;
+      }
+      StreamSource chosen = sources.first;
+      if (entry.lastQuality != null &&
+          sources.any((s) => s.quality == entry.lastQuality)) {
+        chosen = sources.firstWhere((s) => s.quality == entry.lastQuality);
+      }
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => PlayerScreen(
+            module: module,
+            item: item,
+            episode: episode,
+            source: chosen,
+          ),
+        ),
+      );
+      // Refresh row on return.
+      if (mounted) {
+        state.continueWatchingList = await state.db.continueWatching();
+        state.notifyListeners();
+      }
+    } on Object catch (error) {
+      if (!mounted) return;
+      showSnack(context, error.toString());
+    }
+  }
+
   void _openSection(HomeSection section) {
     Navigator.of(context).push(
       MaterialPageRoute(
@@ -217,6 +275,13 @@ class _HomeScreenState extends State<HomeScreen> {
                     onSave: _saveItem,
                   ),
                 ),
+              if (kContinueWatchingRow && state.continueWatching.isNotEmpty)
+                SliverToBoxAdapter(
+                  child: _ContinueWatchingRow(
+                    entries: state.continueWatching,
+                    onOpen: _openContinueWatching,
+                  ),
+                ),
               if (_loading && !hasSections)
                 const SliverToBoxAdapter(child: _SkeletonRows())
               else if (_error != null && !hasSections)
@@ -247,11 +312,6 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 )
               else ...[
-                // Continue watching row (placeholder from library if any)
-                if (state.library.isNotEmpty)
-                  SliverToBoxAdapter(
-                    child: _ContinueWatchingRow(items: state.library.take(8).toList()),
-                  ),
                 for (final section in _sections)
                   SliverToBoxAdapter(
                     child: _ContentRow(
@@ -562,8 +622,12 @@ class _HeroAction extends StatelessWidget {
 }
 
 class _ContinueWatchingRow extends StatelessWidget {
-  const _ContinueWatchingRow({required this.items});
-  final List<dynamic> items;
+  const _ContinueWatchingRow({
+    required this.entries,
+    required this.onOpen,
+  });
+  final List<ContinueWatchingEntry> entries;
+  final void Function(ContinueWatchingEntry) onOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -574,45 +638,201 @@ class _ContinueWatchingRow extends StatelessWidget {
         children: [
           const SectionHeader('Continue Watching'),
           SizedBox(
-            height: 130,
+            height: 150,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 12),
-              itemCount: items.length,
+              itemCount: entries.length,
               separatorBuilder: (_, __) => const SizedBox(width: 10),
               itemBuilder: (context, index) {
-                return SizedBox(
-                  width: 200,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
-                        child: Container(color: const Color(0xFF1C1E27)),
-                      ),
-                      const Center(
-                        child: Icon(Icons.play_circle_fill, color: Colors.white70, size: 36),
-                      ),
-                      Positioned(
-                        right: 8,
-                        top: 8,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: Colors.black54,
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: const Text('S3:E1',
-                              style: TextStyle(fontSize: 10, color: Colors.white)),
-                        ),
-                      ),
-                    ],
-                  ),
+                final entry = entries[index];
+                return _ContinueWatchingCard(
+                  entry: entry,
+                  onTap: () => onOpen(entry),
+                  onLongPress: () => _showSheet(context, entry, onOpen),
                 );
               },
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  static void _showSheet(
+    BuildContext context,
+    ContinueWatchingEntry entry,
+    void Function(ContinueWatchingEntry) onOpen,
+  ) {
+    final state = context.read<AppState>();
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(entry.title,
+                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+              if (entry.subtitle != null)
+                Text(entry.subtitle!, style: const TextStyle(color: Colors.white54)),
+              const SizedBox(height: 8),
+              if (entry.poster != null)
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Image.network(entry.poster!,
+                      height: 120, width: double.infinity, fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => const SizedBox.shrink()),
+                ),
+              const SizedBox(height: 8),
+              LinearProgressIndicator(
+                value: entry.durationMs <= 0
+                    ? 0
+                    : (entry.positionMs / entry.durationMs).clamp(0.0, 1.0),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'watched ${_fmt(entry.positionMs)} of ${_fmt(entry.durationMs)}',
+                style: const TextStyle(color: Colors.white54, fontSize: 12),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                children: [
+                  FilledButton(
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      onOpen(entry);
+                    },
+                    child: const Text('Resume'),
+                  ),
+                  OutlinedButton(
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      state.markWatched(entry.key);
+                    },
+                    child: const Text('Mark as watched'),
+                  ),
+                  OutlinedButton(
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      state.hideFromContinueWatching(entry.key);
+                    },
+                    child: const Text('Remove'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  static String _fmt(int ms) {
+    final m = (ms / 60000).floor();
+    final s = ((ms % 60000) / 1000).floor();
+    return '$m:${s.toString().padLeft(2, '0')}';
+  }
+}
+
+class _ContinueWatchingCard extends StatelessWidget {
+  const _ContinueWatchingCard({
+    required this.entry,
+    required this.onTap,
+    required this.onLongPress,
+  });
+  final ContinueWatchingEntry entry;
+  final VoidCallback onTap;
+  final VoidCallback onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    final installed = state.installed.any((m) => m.moduleId == entry.moduleId);
+    final remaining = entry.durationMs - entry.positionMs;
+    final remainingMin = (remaining / 60000).ceil();
+    return GestureDetector(
+      onTap: installed ? onTap : null,
+      onLongPress: onLongPress,
+      child: SizedBox(
+        width: 200,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Stack(
+                children: [
+                  AspectRatio(
+                    aspectRatio: 16 / 9,
+                    child: entry.poster != null && entry.poster!.isNotEmpty
+                        ? Image.network(
+                            entry.poster!,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, __, ___) =>
+                                Container(color: const Color(0xFF1C1E27)),
+                          )
+                        : Container(color: const Color(0xFF1C1E27)),
+                  ),
+                  Positioned.fill(
+                    child: Center(
+                      child: Icon(Icons.play_circle_fill,
+                          color: Colors.white70, size: 36),
+                    ),
+                  ),
+                  if (entry.subtitle != null && entry.subtitle!.isNotEmpty)
+                    Positioned(
+                      right: 6,
+                      top: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.black54,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(entry.subtitle!,
+                            style: const TextStyle(fontSize: 10, color: Colors.white)),
+                      ),
+                    ),
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: LinearProgressIndicator(
+                      value: entry.durationMs <= 0
+                          ? 0
+                          : (entry.positionMs / entry.durationMs).clamp(0.0, 1.0),
+                      minHeight: 3,
+                    ),
+                  ),
+                  if (!installed)
+                    Positioned.fill(
+                      child: Container(
+                        color: Colors.black54,
+                        alignment: Alignment.center,
+                        child: const Text('Plugin not installed',
+                            style: TextStyle(color: Colors.white70, fontSize: 11)),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(entry.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
+            Text(
+              remainingMin > 0 ? '$remainingMin min left' : '',
+              style: const TextStyle(color: Colors.white54, fontSize: 11),
+            ),
+          ],
+        ),
       ),
     );
   }

@@ -49,6 +49,9 @@ class AppState extends ChangeNotifier {
   List<InstalledModule> installed = const [];
   List<SavedItem> library = const [];
   List<DownloadEntry> downloadList = const [];
+  List<ContinueWatchingEntry> continueWatchingList = const [];
+
+  List<ContinueWatchingEntry> get continueWatching => continueWatchingList;
   Map<String, String> settings = const {};
   UpdateInfo? pendingUpdate;
   UpdateCheckResult? lastUpdateCheck;
@@ -95,6 +98,12 @@ class AppState extends ChangeNotifier {
     installed = await db.installedModules();
     library = await db.savedItems();
     downloadList = await db.downloads();
+    // Recover rows left 'running' after a kill.
+    for (final e in downloadList.where((d) => d.status == 'running')) {
+      await db.updateDownload(e.copyWith(status: 'queued'));
+    }
+    downloadList = await db.downloads();
+    continueWatchingList = await db.continueWatching();
     _downloadSubscription = downloads.changes.listen((_) {
       unawaited(_reloadDownloads());
     });
@@ -233,15 +242,46 @@ class AppState extends ChangeNotifier {
     String moduleId,
     String itemId,
     int positionMs,
-    int durationMs,
-  ) =>
-      db.saveProgress('$moduleId:$itemId', positionMs, durationMs);
+    int durationMs, {
+    String? episodeId,
+    String? title,
+    String? subtitle,
+    String? poster,
+    String? payload,
+    String? episodeJson,
+    int? season,
+    int? episodeNumber,
+    String? lastQuality,
+    bool completed = false,
+  }) async {
+    await db.saveProgress(
+      '$moduleId:$itemId${episodeId == null ? '' : ':$episodeId'}',
+      positionMs,
+      durationMs,
+      moduleId: moduleId,
+      itemId: itemId,
+      episodeId: episodeId,
+      title: title,
+      subtitle: subtitle,
+      poster: poster,
+      payload: payload,
+      episodeJson: episodeJson,
+      season: season,
+      episodeNumber: episodeNumber,
+      lastQuality: lastQuality,
+      completed: completed,
+    );
+    // Refresh continue watching (throttled lightly by caller).
+    continueWatchingList = await db.continueWatching();
+    notifyListeners();
+  }
 
   Future<void> queueDownload({
     required String moduleId,
     required String itemId,
     required String title,
     required StreamSource source,
+    String? poster,
   }) =>
       downloads.enqueue(
         DownloadRequest(
@@ -252,12 +292,25 @@ class AppState extends ChangeNotifier {
           directory: downloadDir,
           quality: defaultQuality,
           wifiOnly: wifiOnly,
+          poster: poster,
         ),
       );
 
   Future<void> deleteDownload(DownloadEntry entry) async {
     await downloads.deleteDownload(entry);
     await _reloadDownloads();
+  }
+
+  Future<void> hideFromContinueWatching(String key) async {
+    await db.hideFromContinueWatching(key);
+    continueWatchingList = await db.continueWatching();
+    notifyListeners();
+  }
+
+  Future<void> markWatched(String key) async {
+    await db.markWatched(key);
+    continueWatchingList = await db.continueWatching();
+    notifyListeners();
   }
 
   Future<void> pauseDownload(DownloadEntry entry) async {

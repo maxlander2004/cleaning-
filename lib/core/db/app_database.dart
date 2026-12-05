@@ -109,6 +109,70 @@ class SavedItem {
       );
 }
 
+/// A row in the Continue Watching row on Home.
+class ContinueWatchingEntry {
+  const ContinueWatchingEntry({
+    required this.key,
+    required this.moduleId,
+    required this.itemId,
+    required this.title,
+    required this.positionMs,
+    required this.durationMs,
+    required this.updatedAt,
+    this.episodeId,
+    this.subtitle,
+    this.poster,
+    this.payload,
+    this.episodeJson,
+    this.season,
+    this.episodeNumber,
+    this.lastQuality,
+    this.hidden = false,
+    this.completed = false,
+  });
+
+  final String key;
+  final String moduleId;
+  final String itemId;
+  final String? episodeId;
+  final String title;
+  final String? subtitle;
+  final String? poster;
+  final String? payload;
+  final String? episodeJson;
+  final int? season;
+  final int? episodeNumber;
+  final String? lastQuality;
+  final int positionMs;
+  final int durationMs;
+  final DateTime updatedAt;
+  final bool hidden;
+  final bool completed;
+
+  factory ContinueWatchingEntry.fromRow(Map<String, Object?> row) =>
+      ContinueWatchingEntry(
+        key: (row['item_key'] as String?) ?? '',
+        moduleId: (row['module_id'] as String?) ?? '',
+        itemId: (row['item_id'] as String?) ?? '',
+        episodeId: row['episode_id'] as String?,
+        title: (row['title'] as String?) ?? '',
+        subtitle: row['subtitle'] as String?,
+        poster: row['poster'] as String?,
+        payload: row['payload'] as String?,
+        episodeJson: row['episode_json'] as String?,
+        season: row['season'] as int?,
+        episodeNumber: row['episode_number'] as int?,
+        lastQuality: row['last_quality'] as String?,
+        positionMs: (row['position_ms'] as int?) ?? 0,
+        durationMs: (row['duration_ms'] as int?) ?? 0,
+        updatedAt: DateTime.fromMillisecondsSinceEpoch(
+          (row['updated_at'] as int?) ?? 0,
+        ),
+        hidden: (row['hidden'] as int?) == 1,
+        completed: (row['completed'] as int?) == 1,
+      );
+}
+
 /// One row of the download queue.
 class DownloadEntry {
   const DownloadEntry({
@@ -126,6 +190,10 @@ class DownloadEntry {
     this.localPath,
     this.error,
     this.headers = const {},
+    this.wifiOnly = false,
+    this.directory,
+    this.poster,
+    this.thumbnail,
   });
 
   final int? id;
@@ -146,6 +214,10 @@ class DownloadEntry {
   final String? error;
   final Map<String, String> headers;
   final DateTime createdAt;
+  final bool wifiOnly;
+  final String? directory;
+  final String? poster;
+  final String? thumbnail;
 
   double get progress =>
       bytesTotal <= 0 ? 0 : (bytesDone / bytesTotal).clamp(0.0, 1.0);
@@ -157,6 +229,10 @@ class DownloadEntry {
     int? bytesTotal,
     String? localPath,
     String? error,
+    bool? wifiOnly,
+    String? directory,
+    String? poster,
+    String? thumbnail,
   }) =>
       DownloadEntry(
         id: id ?? this.id,
@@ -173,6 +249,10 @@ class DownloadEntry {
         error: error ?? this.error,
         headers: headers,
         createdAt: createdAt,
+        wifiOnly: wifiOnly ?? this.wifiOnly,
+        directory: directory ?? this.directory,
+        poster: poster ?? this.poster,
+        thumbnail: thumbnail ?? this.thumbnail,
       );
 
   Map<String, Object?> toRow() => {
@@ -190,6 +270,10 @@ class DownloadEntry {
         'error': error,
         'headers': headers.entries.map((e) => '${e.key}\u0001${e.value}').join('\u0002'),
         'created_at': createdAt.millisecondsSinceEpoch,
+        'wifi_only': wifiOnly ? 1 : 0,
+        'directory': directory,
+        'poster': poster,
+        'thumbnail': thumbnail,
       };
 
   factory DownloadEntry.fromRow(Map<String, Object?> row) {
@@ -216,6 +300,10 @@ class DownloadEntry {
       createdAt: DateTime.fromMillisecondsSinceEpoch(
         (row['created_at'] as int?) ?? 0,
       ),
+      wifiOnly: (row['wifi_only'] as int?) == 1,
+      directory: row['directory'] as String?,
+      poster: row['poster'] as String?,
+      thumbnail: row['thumbnail'] as String?,
     );
   }
 }
@@ -235,7 +323,7 @@ class AppDatabase {
     final path = await getDatabasesPath();
     final opened = await openDatabase(
       p.join(path, 'synthetiq.db'),
-      version: 2,
+      version: 3,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -275,7 +363,20 @@ class AppDatabase {
         item_key TEXT PRIMARY KEY,
         position_ms INTEGER NOT NULL,
         duration_ms INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
+        updated_at INTEGER NOT NULL,
+        module_id TEXT,
+        item_id TEXT,
+        episode_id TEXT,
+        title TEXT,
+        subtitle TEXT,
+        poster TEXT,
+        payload TEXT,
+        episode_json TEXT,
+        season INTEGER,
+        episode_number INTEGER,
+        last_quality TEXT,
+        hidden INTEGER DEFAULT 0,
+        completed INTEGER DEFAULT 0
       )
     ''');
     await d.execute('''
@@ -293,7 +394,11 @@ class AppDatabase {
         local_path TEXT,
         error TEXT,
         headers TEXT,
-        created_at INTEGER NOT NULL
+        created_at INTEGER NOT NULL,
+        wifi_only INTEGER DEFAULT 0,
+        directory TEXT,
+        poster TEXT,
+        thumbnail TEXT
       )
     ''');
     await d.execute('''
@@ -324,6 +429,41 @@ class AppDatabase {
           cache_key TEXT
         )
       ''');
+    }
+    if (oldVersion < 3) {
+      for (final col in [
+        'ALTER TABLE downloads ADD COLUMN wifi_only INTEGER DEFAULT 0',
+        'ALTER TABLE downloads ADD COLUMN directory TEXT',
+        'ALTER TABLE downloads ADD COLUMN poster TEXT',
+        'ALTER TABLE downloads ADD COLUMN thumbnail TEXT',
+      ]) {
+        try {
+          await d.execute(col);
+        } on Object {
+          // Column may already exist; ignore.
+        }
+      }
+      for (final col in [
+        'ALTER TABLE progress ADD COLUMN module_id TEXT',
+        'ALTER TABLE progress ADD COLUMN item_id TEXT',
+        'ALTER TABLE progress ADD COLUMN episode_id TEXT',
+        'ALTER TABLE progress ADD COLUMN title TEXT',
+        'ALTER TABLE progress ADD COLUMN subtitle TEXT',
+        'ALTER TABLE progress ADD COLUMN poster TEXT',
+        'ALTER TABLE progress ADD COLUMN payload TEXT',
+        'ALTER TABLE progress ADD COLUMN episode_json TEXT',
+        'ALTER TABLE progress ADD COLUMN season INTEGER',
+        'ALTER TABLE progress ADD COLUMN episode_number INTEGER',
+        'ALTER TABLE progress ADD COLUMN last_quality TEXT',
+        'ALTER TABLE progress ADD COLUMN hidden INTEGER DEFAULT 0',
+        'ALTER TABLE progress ADD COLUMN completed INTEGER DEFAULT 0',
+      ]) {
+        try {
+          await d.execute(col);
+        } on Object {
+          // Column may already exist; ignore.
+        }
+      }
     }
   }
 
@@ -390,7 +530,24 @@ class AppDatabase {
     await (await db).delete('library', where: 'item_key = ?', whereArgs: [key]);
   }
 
-  Future<void> saveProgress(String key, int positionMs, int durationMs) async {
+  Future<void> saveProgress(
+    String key,
+    int positionMs,
+    int durationMs, {
+    String? moduleId,
+    String? itemId,
+    String? episodeId,
+    String? title,
+    String? subtitle,
+    String? poster,
+    String? payload,
+    String? episodeJson,
+    int? season,
+    int? episodeNumber,
+    String? lastQuality,
+    bool hidden = false,
+    bool completed = false,
+  }) async {
     await (await db).insert(
       'progress',
       {
@@ -398,6 +555,19 @@ class AppDatabase {
         'position_ms': positionMs,
         'duration_ms': durationMs,
         'updated_at': DateTime.now().millisecondsSinceEpoch,
+        'module_id': moduleId,
+        'item_id': itemId,
+        'episode_id': episodeId,
+        'title': title,
+        'subtitle': subtitle,
+        'poster': poster,
+        'payload': payload,
+        'episode_json': episodeJson,
+        'season': season,
+        'episode_number': episodeNumber,
+        'last_quality': lastQuality,
+        'hidden': hidden ? 1 : 0,
+        'completed': completed ? 1 : 0,
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
@@ -412,6 +582,51 @@ class AppDatabase {
     );
     if (rows.isEmpty) return null;
     return rows.first['position_ms'] as int?;
+  }
+
+  /// Rows eligible for the Continue Watching row: hidden=0, completed=0,
+  /// with at least 30 s or 2% watched and less than 95% watched.
+  Future<List<ContinueWatchingEntry>> continueWatching({int limit = 20}) async {
+    final rows = await (await db).query(
+      'progress',
+      where: 'hidden = 0 AND completed = 0',
+      orderBy: 'updated_at DESC',
+    );
+    final result = <ContinueWatchingEntry>[];
+    for (final row in rows) {
+      final entry = ContinueWatchingEntry.fromRow(row);
+      if (entry.moduleId.isEmpty || entry.itemId.isEmpty) continue;
+      if (entry.title.isEmpty) continue;
+      final pos = entry.positionMs;
+      final dur = entry.durationMs;
+      if (dur <= 0) continue;
+      // Rule: at least 30s or 2%.
+      if (pos < 30000 && pos < (dur * 0.02).round()) continue;
+      // Hide when 95%+ watched or <90s remain.
+      if (pos >= (dur * 0.95).round()) continue;
+      if (dur - pos < 90000) continue;
+      result.add(entry);
+      if (result.length >= limit) break;
+    }
+    return result;
+  }
+
+  Future<void> hideFromContinueWatching(String key) async {
+    await (await db).update(
+      'progress',
+      {'hidden': 1},
+      where: 'item_key = ?',
+      whereArgs: [key],
+    );
+  }
+
+  Future<void> markWatched(String key) async {
+    await (await db).update(
+      'progress',
+      {'completed': 1},
+      where: 'item_key = ?',
+      whereArgs: [key],
+    );
   }
 
   Future<int> enqueueDownload(DownloadEntry entry) async {

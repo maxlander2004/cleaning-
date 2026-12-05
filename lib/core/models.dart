@@ -345,7 +345,10 @@ class Episode {
 
   String get label {
     if (number <= 0) return title;
-    return number.toString().padLeft(2, '0');
+    if (season > 0) {
+      return 'S$season:E${number.toString().padLeft(2, '0')}';
+    }
+    return 'E${number.toString().padLeft(2, '0')}';
   }
 
   factory Episode.fromJson(Map<String, dynamic> json) {

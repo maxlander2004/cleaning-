@@ -1,8 +1,12 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
 import '../core/db/app_database.dart';
+import '../core/models.dart';
+import 'detail_screen.dart';
 import 'widgets.dart';
 
 class LibraryScreen extends StatelessWidget {
@@ -30,6 +34,27 @@ class LibraryScreen extends StatelessWidget {
         final saved = items[index];
         final module = _moduleFor(state, saved.moduleId);
         return ListTile(
+          onTap: () {
+            final module = _moduleFor(state, saved.moduleId);
+            if (module == null) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Plugin not installed for this title.')),
+              );
+              return;
+            }
+            MediaItem item;
+            try {
+              item = MediaItem.fromJson(
+                  jsonDecode(saved.payload) as Map<String, dynamic>);
+            } catch (_) {
+              item = MediaItem(id: saved.key, title: saved.title, poster: saved.poster);
+            }
+            Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => DetailScreen(module: module, item: item),
+              ),
+            );
+          },
           leading: SizedBox(
             width: 44,
             height: 66,

@@ -7,6 +7,7 @@ import '../core/db/app_database.dart';
 import '../core/models.dart';
 import '../core/module/module_runtime.dart';
 import 'player_screen.dart';
+import '../core/format.dart';
 import 'widgets.dart';
 
 class DetailScreen extends StatefulWidget {
@@ -162,7 +163,7 @@ class _DetailScreenState extends State<DetailScreen> {
                   ? 'HLS stream'
                   : size == null
                       ? 'Unknown size'
-                      : _megabytes(size);
+                      : formatBytes(size!);
               return ListTile(
                 leading: Icon(
                   source.isHls ? Icons.hd_outlined : Icons.movie_outlined,
@@ -200,6 +201,7 @@ class _DetailScreenState extends State<DetailScreen> {
         itemId: '${widget.item.id}:${episode.id}',
         title: '${_detail?.title ?? widget.item.title} - ${episode.title}',
         source: chosen,
+        poster: _detail?.backdrop ?? widget.item.poster,
       );
       if (!mounted) return;
       showSnack(context, 'Queued ${episode.title}.');
@@ -236,6 +238,7 @@ class _DetailScreenState extends State<DetailScreen> {
           itemId: '${widget.item.id}:${episode.id}',
           title: '${detail.title} - ${episode.title}',
           source: _sourceForDefault(sources),
+          poster: detail.backdrop ?? widget.item.poster,
         );
         queued++;
       }
@@ -274,6 +277,7 @@ class _DetailScreenState extends State<DetailScreen> {
           itemId: '${widget.item.id}:${episode.id}',
           title: '${detail.title} - ${episode.title}',
           source: _sourceForDefault(sources),
+          poster: detail.backdrop ?? widget.item.poster,
         );
         queued++;
       }

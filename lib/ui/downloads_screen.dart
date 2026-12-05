@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
 import '../core/db/app_database.dart';
+import '../core/format.dart';
 import '../core/models.dart';
 import 'player_screen.dart';
 import 'widgets.dart';
@@ -128,7 +129,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     switch (entry.status) {
       case 'done':
         return Text(
-          'Ready offline  ·  ${entry.quality}  ·  ${_megabytes(entry.bytesDone)}'
+          'Ready offline  ·  ${entry.quality}  ·  ${formatBytes(entry.bytesDone)}'
           '${entry.localPath != null ? '\nSaved: ${entry.localPath}' : ''}',
           style: const TextStyle(color: Color(0xFF39D2A4), fontSize: 12),
         );
@@ -149,21 +150,13 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
             LinearProgressIndicator(value: entry.progress, minHeight: 2),
             const SizedBox(height: 4),
             Text(
-              '${entry.status}  ·  ${entry.quality}  ·  ${entry.bytesDone > 0 ? _megabytes(entry.bytesDone) : 'starting'}'
-              '${entry.bytesTotal > 0 ? ' / ${_megabytes(entry.bytesTotal)}' : '  (size unknown)'}',
+              '${entry.status}  ·  ${entry.quality}  ·  ${entry.bytesDone > 0 ? formatBytes(entry.bytesDone) : 'starting'}'
+              '${entry.bytesTotal > 0 ? ' / ${formatBytes(entry.bytesTotal)}' : '  (size unknown)'}',
               style: const TextStyle(fontSize: 11, color: Colors.white38),
             ),
           ],
         );
     }
-  }
-
-  String _megabytes(int bytes) {
-    if (bytes <= 0) return '0 MB';
-    final mb = bytes / (1024 * 1024);
-    return mb >= 1024
-        ? '${(mb / 1024).toStringAsFixed(2)} GB'
-        : (mb >= 10 ? '${mb.toStringAsFixed(0)} MB' : '${mb.toStringAsFixed(1)} MB');
   }
 
   InstalledModule? _moduleFor(AppState state, String moduleId) {
