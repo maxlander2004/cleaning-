@@ -60,6 +60,9 @@ jobs:
               '    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />\n'
               '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />\n'
               '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />\n'
+              '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n'
+              '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />\n'
+              '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n'
           )
           if 'MANAGE_EXTERNAL_STORAGE' not in s:
               marker = '<uses-permission android:name="android.permission.INTERNET" />'
