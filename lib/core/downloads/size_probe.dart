@@ -1,0 +1,346 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+
+/// Result of probing a downloadable URL for its total size.
+class ProbeResult {
+  const ProbeResult({
+    required this.total,
+    required this.isEstimate,
+    required this.source,
+    required this.debugLog,
+  });
+
+  /// Total size in bytes, or 0 when unknown.
+  final int total;
+
+  /// Whether [total] is an estimate (e.g. HLS).
+  final bool isEstimate;
+
+  /// Where the total came from: HEAD / Range / response / HLS estimate / label / none.
+  final String source;
+
+  final String debugLog;
+}
+
+/// Parses the total from a Content-Range header such as
+/// `bytes 0-0/1500000000`. Returns null when missing or `*`.
+int? parseContentRangeTotal(String? value) {
+  if (value == null) return null;
+  final trimmed = value.trim();
+  if (!trimmed.contains('/')) return null;
+  final tail = trimmed.split('/').last.trim();
+  if (tail == '*' || tail.isEmpty) return null;
+  return int.tryParse(tail);
+}
+
+/// Parses a human-readable size label such as "1.4 GB" or "720 MB" into bytes.
+int? parseSizeLabel(String? text) {
+  if (text == null || text.trim().isEmpty) return null;
+  final regex = RegExp(r'([0-9]+(?:\.[0-9]+)?)\s*(B|KB|MB|GB|TB)',
+      caseSensitive: false);
+  final match = regex.firstMatch(text);
+  if (match == null) return null;
+  final value = double.tryParse(match.group(1)!);
+  if (value == null || value <= 0) return null;
+  final unit = match.group(2)!.toUpperCase();
+  const factors = <String, double>{
+    'B': 1,
+    'KB': 1024,
+    'MB': 1024 * 1024,
+    'GB': 1024 * 1024 * 1024,
+    'TB': 1024 * 1024 * 1024 * 1024,
+  };
+  final factor = factors[unit];
+  if (factor == null) return null;
+  return (value * factor).round();
+}
+
+/// Merges plugin headers with the standard Referer/Origin/User-Agent defaults.
+Map<String, String> mergedDownloadHeaders(Map<String, String> pluginHeaders, String url) {
+  final result = Map<String, String>.from(pluginHeaders);
+  final uri = Uri.tryParse(url);
+  result.putIfAbsent('Referer', () => url);
+  if (uri != null) {
+    result.putIfAbsent('Origin', () => '${uri.scheme}://${uri.host}');
+  }
+  result.putIfAbsent(
+    'User-Agent',
+    () => 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+  );
+  return result;
+}
+
+String _resolve(String base, String reference) {
+  if (reference.startsWith('http://') || reference.startsWith('https://')) {
+    return reference;
+  }
+  return Uri.parse(base).resolve(reference).toString();
+}
+
+String? _pickVariant(String master, String quality) {
+  final lines = master.split('\n');
+  final variants = <({int bandwidth, int height, String uri})>[];
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i].trim();
+    if (!line.startsWith('#EXT-X-STREAM-INF')) continue;
+    final bwMatch = RegExp(r'BANDWIDTH=(\d+)').firstMatch(line);
+    final resMatch = RegExp(r'RESOLUTION=(\d+)x(\d+)').firstMatch(line);
+    final bandwidth = int.tryParse(bwMatch?.group(1) ?? '') ?? 0;
+    final height = int.tryParse(resMatch?.group(2) ?? '') ?? 0;
+    for (var j = i + 1; j < lines.length; j++) {
+      final candidate = lines[j].trim();
+      if (candidate.isEmpty || candidate.startsWith('#')) continue;
+      variants.add((bandwidth: bandwidth, height: height, uri: candidate));
+      break;
+    }
+  }
+  if (variants.isEmpty) return null;
+  final q = quality.toLowerCase();
+  if (q == 'best' || q == 'auto' || q.isEmpty) {
+    variants.sort((a, b) => b.bandwidth.compareTo(a.bandwidth));
+    return variants.first.uri;
+  }
+  final target = int.tryParse(q.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+  if (target <= 0) {
+    variants.sort((a, b) => b.bandwidth.compareTo(a.bandwidth));
+    return variants.first.uri;
+  }
+  variants.sort((a, b) {
+    final da = (a.height == 0 ? a.bandwidth : (a.height - target).abs());
+    final db = (b.height == 0 ? b.bandwidth : (b.height - target).abs());
+    if (da != db) return da.compareTo(db);
+    return b.bandwidth.compareTo(a.bandwidth);
+  });
+  return variants.first.uri;
+}
+
+/// Pure computation of an HLS size estimate from already-fetched playlist text.
+int? estimateHlsSizeFromText({
+  required String masterText,
+  String? variantText,
+  String quality = 'auto',
+}) {
+  var text = masterText;
+  int? bandwidth;
+  if (text.contains('#EXT-X-STREAM-INF')) {
+    final variantUri = _pickVariant(text, quality);
+    final lines = text.split('\n');
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i].trim();
+      if (!line.startsWith('#EXT-X-STREAM-INF')) continue;
+      String? uri;
+      for (var j = i + 1; j < lines.length; j++) {
+        final cand = lines[j].trim();
+        if (cand.isEmpty || cand.startsWith('#')) continue;
+        uri = cand;
+        break;
+      }
+      if (variantUri != null && uri != variantUri) continue;
+      final m = RegExp(r'BANDWIDTH=(\d+)').firstMatch(line);
+      bandwidth = int.tryParse(m?.group(1) ?? '');
+      if (bandwidth != null) break;
+    }
+    if (variantText != null) {
+      text = variantText;
+    }
+  }
+
+  final durations = <double>[];
+  for (final line in text.split('\n')) {
+    final t = line.trim();
+    if (t.startsWith('#EXTINF')) {
+      final m = RegExp(r'#EXTINF:([0-9.]+)').firstMatch(t);
+      durations.add(double.tryParse(m?.group(1) ?? '') ?? 0);
+    }
+  }
+  final totalDuration = durations.fold<double>(0, (a, b) => a + b);
+  if (bandwidth != null && bandwidth > 0 && totalDuration > 0) {
+    return (bandwidth / 8 * totalDuration).round();
+  }
+  return null;
+}
+
+/// Estimates an HLS stream's total size from its playlist.
+Future<int?> estimateHlsSize({
+  required String url,
+  required Map<String, String> headers,
+  String quality = 'auto',
+  Dio? dio,
+}) async {
+  final d = dio ??
+      Dio(BaseOptions(
+        connectTimeout: const Duration(seconds: 20),
+        headers: const {
+          'User-Agent':
+              'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+        },
+        followRedirects: true,
+      ));
+  try {
+    final merged = mergedDownloadHeaders(headers, url);
+    final response = await d.get<String>(
+      url,
+      options: Options(
+        responseType: ResponseType.plain,
+        headers: merged,
+        validateStatus: (s) => s != null && (s == 200 || s == 206),
+      ),
+    );
+    var text = response.data ?? '';
+    var playlistUrl = response.realUri?.toString() ?? url;
+
+    String? variantText;
+    if (text.contains('#EXT-X-STREAM-INF')) {
+      final variantUri = _pickVariant(text, quality);
+      final variantUrl = variantUri == null ? null : _resolve(playlistUrl, variantUri);
+      if (variantUrl != null) {
+        final variantResponse = await d.get<String>(
+          variantUrl,
+          options: Options(
+            responseType: ResponseType.plain,
+            headers: mergedDownloadHeaders(headers, variantUrl),
+            validateStatus: (s) => s != null && (s == 200 || s == 206),
+          ),
+        );
+        playlistUrl = variantResponse.realUri?.toString() ?? variantUrl;
+        variantText = variantResponse.data ?? '';
+      }
+    } else {
+      variantText = null;
+    }
+
+    final masterForParse = text;
+    final variantForParse = variantText;
+    return estimateHlsSizeFromText(
+      masterText: masterForParse,
+      variantText: variantForParse,
+      quality: quality,
+    );
+  } on Object {
+    return null;
+  }
+}
+
+/// Probes a URL for its total size.
+Future<ProbeResult> probeSize({
+  required String url,
+  required Map<String, String> headers,
+  required bool isHls,
+  String? label,
+  Dio? dio,
+}) async {
+  final d = dio ??
+      Dio(BaseOptions(
+        connectTimeout: const Duration(seconds: 20),
+        headers: const {
+          'User-Agent':
+              'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+        },
+        followRedirects: true,
+      ));
+  final lines = <String>[];
+  lines.add('URL type: ${isHls ? 'HLS' : 'direct'}');
+
+  int total = 0;
+  bool isEstimate = false;
+  String source = 'none';
+
+  if (isHls) {
+    lines.add('HEAD: skipped (HLS)');
+    lines.add('Range probe: skipped (HLS)');
+    final hlsTotal = await estimateHlsSize(url: url, headers: headers, dio: d);
+    if (hlsTotal != null && hlsTotal > 0) {
+      total = hlsTotal;
+      isEstimate = true;
+      source = 'HLS estimate';
+      lines.add('HLS estimate: $total');
+    } else {
+      lines.add('HLS estimate: none');
+    }
+  } else {
+    final merged = mergedDownloadHeaders(headers, url);
+
+    // 1. HEAD
+    int? headStatus;
+    int? headLen;
+    try {
+      final response = await d.head(
+        url,
+        options: Options(
+          headers: merged,
+          validateStatus: (status) => status != null && status < 500,
+        ),
+      );
+      headStatus = response.statusCode;
+      headLen = int.tryParse(
+        response.headers.value(Headers.contentLengthHeader) ?? '',
+      );
+      lines.add('HEAD status: ${headStatus ?? 'unknown'}, Content-Length: ${headLen ?? 'none'}');
+      if (headLen != null && headLen > 0) {
+        total = headLen;
+        source = 'HEAD';
+      }
+    } on Object catch (e) {
+      lines.add('HEAD: error $e');
+    }
+
+    // 2. Range GET
+    if (total <= 0) {
+      try {
+        final response = await d.get<ResponseBody>(
+          url,
+          options: Options(
+            responseType: ResponseType.stream,
+            headers: {...merged, 'Range': 'bytes=0-0'},
+            validateStatus: (status) =>
+                status != null && (status == 200 || status == 201 || status == 206),
+          ),
+        );
+        final contentRange = response.headers.value('content-range');
+        final parsed = parseContentRangeTotal(contentRange);
+        lines.add(
+          'Range probe: status ${response.statusCode ?? 'unknown'}, '
+          'Content-Range: ${contentRange ?? 'none'}, parsed total: ${parsed ?? 'none'}',
+        );
+        if (parsed != null && parsed > 0) {
+          total = parsed;
+          source = 'Range';
+        } else {
+          final length = int.tryParse(
+            response.headers.value(Headers.contentLengthHeader) ?? '',
+          );
+          if (length != null && length > 0 && response.statusCode == 200) {
+            total = length;
+            source = 'Range';
+          }
+        }
+        await response.data?.stream.drain();
+      } on Object catch (e) {
+        lines.add('Range probe: error $e');
+      }
+    }
+  }
+
+  // 5. Label fallback.
+  if (total <= 0 && label != null) {
+    final parsed = parseSizeLabel(label);
+    if (parsed != null && parsed > 0) {
+      total = parsed;
+      source = 'label';
+      lines.add('Label fallback: $total');
+    } else {
+      lines.add('Label fallback: none');
+    }
+  } else if (label != null && total > 0) {
+    lines.add('Label fallback: not needed');
+  }
+
+  lines.add('Final total used: ${total > 0 ? total : 'unknown'} ($source)');
+  return ProbeResult(
+    total: total,
+    isEstimate: isEstimate,
+    source: source,
+    debugLog: lines.join('\n'),
+  );
+}

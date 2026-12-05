@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import '../db/app_database.dart';
 import '../models.dart';
 import 'download_notifications.dart';
+import 'size_probe.dart';
 
 class DownloadException implements Exception {
   DownloadException(this.message);
@@ -73,6 +74,7 @@ class DownloadService {
   final StreamController<void> _changes = StreamController<void>.broadcast();
 
   bool _running = false;
+  int _lastHlsEstimate = 0;
 
   Stream<void> get changes => _changes.stream;
 
@@ -105,10 +107,17 @@ class DownloadService {
       throw DownloadException('That source has no URL to download.');
     }
 
-    var bytesTotal = 0;
-    if (!source.isHls) {
-      bytesTotal = await _probeSize(source.url, source.headers);
-    }
+    final label = [source.quality, source.serverName, request.title]
+        .where((s) => s != null && s.toString().trim().isNotEmpty)
+        .join(' ');
+    final probe = await probeSize(
+      url: source.url,
+      headers: source.headers,
+      isHls: source.isHls,
+      label: label,
+    );
+    var bytesTotal = probe.total;
+    var totalIsEstimate = probe.isEstimate;
 
     final quality = request.quality != 'auto' && request.quality.isNotEmpty
         ? request.quality
@@ -122,6 +131,8 @@ class DownloadService {
       kind: source.isHls ? 'hls' : 'file',
       quality: quality,
       bytesTotal: bytesTotal,
+      totalIsEstimate: totalIsEstimate,
+      debugLog: probe.debugLog,
       headers: source.headers,
       createdAt: DateTime.now(),
       wifiOnly: request.wifiOnly,
@@ -299,6 +310,7 @@ class DownloadService {
     if (id == null) return;
     final token = CancelToken();
     _tokens[id] = token;
+    _lastHlsEstimate = 0;
     var current = entry.copyWith(status: 'running', error: '');
     await _db.updateDownload(current);
     _changes.add(null);
@@ -337,20 +349,46 @@ class DownloadService {
       }
 
       DateTime _lastProgress = DateTime.fromMillisecondsSinceEpoch(0);
-      Future<void> progress(int done, int bytesTotal) async {
+      int _lastProgressBytes = entry.bytesDone;
+      bool _responseTotalRecorded = false;
+      Future<void> progress(int done, int bytesTotal, {bool isEstimate = false}) async {
         final now = DateTime.now();
         if (now.difference(_lastProgress).inMilliseconds < 500 &&
-            done < bytesTotal) {
+            (bytesTotal <= 0 || done < bytesTotal)) {
           return;
         }
+        final elapsedMs = now.difference(_lastProgress).inMilliseconds;
+        int speed = current.speedBps;
+        if (elapsedMs > 0 && done > _lastProgressBytes) {
+          speed = ((done - _lastProgressBytes) * 1000 / elapsedMs).round();
+        }
         _lastProgress = now;
-        current = current.copyWith(bytesDone: done, bytesTotal: bytesTotal);
+        _lastProgressBytes = done;
+        var newTotal = bytesTotal;
+        var newEstimate = isEstimate;
+        if (newTotal <= 0) {
+          // keep existing known total instead of copying done
+          newTotal = current.bytesTotal;
+          newEstimate = current.totalIsEstimate;
+        }
+        if (newTotal > 0 && newTotal < done) {
+          // never let total drop below downloaded bytes
+          newTotal = done;
+        }
+        var debug = current.debugLog;
+        current = current.copyWith(
+          bytesDone: done,
+          bytesTotal: newTotal,
+          totalIsEstimate: newEstimate,
+          speedBps: speed,
+          debugLog: debug,
+        );
         await _db.updateDownload(current);
         _changes.add(null);
         unawaited(DownloadNotificationManager.instance.update(
           title: entry.title,
           doneBytes: done,
-          totalBytes: bytesTotal,
+          totalBytes: newTotal,
           current: index,
           queued: total,
         ));
@@ -365,8 +403,20 @@ class DownloadService {
         try {
           if (entry.kind == 'hls') {
             resultPath = await _downloadHls(entry, jobDir, token, progress);
+            if (_lastHlsEstimate > 0) {
+              current = current.copyWith(
+                debugLog: '${current.debugLog ?? ''}\nFinal total: $_lastHlsEstimate (HLS estimate)',
+              );
+              await _db.updateDownload(current);
+            }
           } else {
-            await _downloadFile(entry, target, token, progress);
+            final fileTotal = await _downloadFile(entry, target, token, progress);
+            if (fileTotal > 0) {
+              current = current.copyWith(
+                debugLog: '${current.debugLog ?? ''}\nFinal total: $fileTotal (response)',
+              );
+              await _db.updateDownload(current);
+            }
             resultPath = target.path;
           }
           break;
@@ -383,10 +433,15 @@ class DownloadService {
         }
       }
 
+      final doneFile = File(resultPath ?? target.path);
+      final doneLen = await doneFile.length();
       current = current.copyWith(
         status: 'done',
-        localPath: resultPath ?? target.path,
-        bytesDone: await (File(resultPath ?? target.path)).length(),
+        localPath: doneFile.path,
+        bytesDone: doneLen,
+        bytesTotal: doneLen,
+        totalIsEstimate: false,
+        speedBps: 0,
       );
       await _db.updateDownload(current);
     } on _PauseSignal {
@@ -410,11 +465,11 @@ class DownloadService {
 
   /// Progressive file with Range resume: a partial file continues where it
   /// stopped when the server answers 206, and restarts when it does not.
-  Future<void> _downloadFile(
+  Future<int> _downloadFile(
     DownloadEntry entry,
     File target,
     CancelToken token,
-    Future<void> Function(int done, int total) progress,
+    Future<void> Function(int done, int total, {bool isEstimate}) progress,
   ) async {
     final id = entry.id;
     var existing = await target.exists() ? await target.length() : 0;
@@ -446,7 +501,7 @@ class DownloadService {
         total = int.tryParse(contentRange.split('/').last.trim());
       }
       if (total != null && total > 0 && existing >= total) {
-        return;
+        return total;
       }
       throw DownloadException('Download range not satisfiable (416).');
     }
@@ -477,9 +532,15 @@ class DownloadService {
     if (contentRange != null && contentRange.contains('/')) {
       rangeTotal = int.tryParse(contentRange.split('/').last.trim());
     }
-    final total = rangeTotal != null && rangeTotal > 0
+    var total = rangeTotal != null && rangeTotal > 0
         ? rangeTotal
-        : existing + length;
+        : (length != null && length > 0
+            ? (append ? existing + length : length)
+            : 0);
+    // Never fall back to "bytes downloaded so far" as the total.
+    if (total > 0 && total <= existing && rangeTotal == null) {
+      total = 0;
+    }
 
     final sink = target.openWrite(
       mode: append ? FileMode.append : FileMode.write,
@@ -495,6 +556,7 @@ class DownloadService {
       await sink.flush();
       await sink.close();
     }
+    return total;
   }
 
   /// HLS: pick the highest-bandwidth variant, then download its segments with
@@ -504,7 +566,7 @@ class DownloadService {
     DownloadEntry entry,
     Directory jobDir,
     CancelToken token,
-    Future<void> Function(int done, int total) progress,
+    Future<void> Function(int done, int total, {bool isEstimate}) progress,
   ) async {
     final headers = _mergedHeaders(entry.headers, entry.url);
     final fetchedMaster = await _fetchText(entry.url, headers, token);
@@ -552,9 +614,6 @@ class DownloadService {
     if (bandwidth != null && bandwidth > 0 && totalDuration > 0) {
       estimatedTotal = (bandwidth / 8 * totalDuration).round();
     }
-    if (estimatedTotal > 0) {
-      // store estimate in current via progress later
-    }
 
     final segments = <String>[];
     for (final line in text.split('\n')) {
@@ -597,6 +656,9 @@ class DownloadService {
         segmentFiles.add('segment_$i.ts');
       }
     }
+    if (estimatedTotal > 0 && estimatedTotal < doneBytes) {
+      estimatedTotal = doneBytes;
+    }
 
     // concurrency pool
     var completed = 0;
@@ -607,7 +669,7 @@ class DownloadService {
       final f = File(p.join(jobDir.path, 'segment_$i.ts'));
       if (await f.exists() && await f.length() > 0) {
         completed++;
-        await progress(doneBytes, estimatedTotal > 0 ? estimatedTotal : 1);
+        await progress(doneBytes, estimatedTotal, isEstimate: estimatedTotal > 0);
         return;
       }
       await _downloadOne(segments[i], f, headers, token);
@@ -615,11 +677,20 @@ class DownloadService {
       realSegmentSizes.add(sz);
       doneBytes += sz;
       completed++;
-      if (realSegmentSizes.length == 3 && estimatedTotal > 0) {
+      // Keep refining the estimate as segments arrive, never below downloaded bytes.
+      if (realSegmentSizes.length >= 3) {
         final avg = realSegmentSizes.reduce((a, b) => a + b) / realSegmentSizes.length;
-        estimatedTotal = (avg * total).round();
+        final refined = (avg * total).round();
+        if (refined > estimatedTotal || estimatedTotal == 0) {
+          estimatedTotal = refined;
+        }
+        if (estimatedTotal < doneBytes) estimatedTotal = doneBytes;
       }
-      await progress(doneBytes, estimatedTotal > 0 ? estimatedTotal : doneBytes);
+      await progress(
+        doneBytes,
+        estimatedTotal > 0 ? estimatedTotal : 0,
+        isEstimate: estimatedTotal > 0,
+      );
     }
 
     // run with concurrency 3
@@ -675,6 +746,7 @@ class DownloadService {
     final indexFile = File(p.join(jobDir.path, 'index.m3u8'));
     if (await indexFile.exists()) await indexFile.delete();
 
+    _lastHlsEstimate = estimatedTotal;
     return mergedFile.path;
   }
 
@@ -790,57 +862,6 @@ class DownloadService {
       return reference;
     }
     return Uri.parse(base).resolve(reference).toString();
-  }
-
-  Future<int> _probeSize(String url, Map<String, String> headers) async {
-    // 1. HEAD request.
-    try {
-      final response = await _dio.head(
-        url,
-        options: Options(
-          headers: headers,
-          validateStatus: (status) => status != null && status < 500,
-        ),
-      );
-      final direct = int.tryParse(
-        response.headers.value(Headers.contentLengthHeader) ?? '',
-      );
-      if (direct != null && direct > 0) return direct;
-    } on Object {
-      // Fall through to the Range probe.
-    }
-
-    // 2. Range GET: many hosts answer 206 with Content-Range: bytes 0-0/TOTAL.
-    try {
-      final response = await _dio.get<ResponseBody>(
-        url,
-        options: Options(
-          responseType: ResponseType.stream,
-          headers: {...headers, 'Range': 'bytes=0-0'},
-          validateStatus: (status) =>
-              status != null && (status == 200 || status == 201 || status == 206),
-        ),
-      );
-      final contentRange = response.headers.value('content-range');
-      if (contentRange != null && contentRange.contains('/')) {
-        final total = int.tryParse(contentRange.split('/').last.trim());
-        if (total != null && total > 0) {
-          await response.data?.stream.drain();
-          return total;
-        }
-      }
-      final length = int.tryParse(
-        response.headers.value(Headers.contentLengthHeader) ?? '',
-      );
-      if (length != null && length > 0 && response.statusCode == 200) {
-        await response.data?.stream.drain();
-        return length;
-      }
-      await response.data?.stream.drain();
-    } on Object {
-      // Give up; total stays unknown.
-    }
-    return 0;
   }
 
   String _fileNameFor(DownloadEntry entry) {
