@@ -110,7 +110,7 @@ jobs:
               s = s.replace('defaultConfig {', 'defaultConfig {\\n        applicationId = "com.synthetiq.vesper_player"', 1)
           # Add an explicit release signingConfig (Flutter's template has none).
           if 'create("release")' not in s and "create('release')" not in s:
-              s = s.replace('buildTypes {', 'signingConfigs {\n        create("release") {\n            storeFile = file("${rootProject.projectDir}/../../android_debug.keystore")\n            storePassword = "android"\n            keyAlias = "androiddebugkey"\n            keyPassword = "android"\n            storeType = "pkcs12"\n        }\n    }\n\n    buildTypes {', 1)
+              s = s.replace('buildTypes {', 'signingConfigs {\n        create("release") {\n            storeFile = file("${rootProject.projectDir}/android_debug.keystore")\n            storePassword = "android"\n            keyAlias = "androiddebugkey"\n            keyPassword = "android"\n            storeType = "pkcs12"\n        }\n    }\n\n    buildTypes {', 1)
           if 'signingConfig = signingConfigs.getByName("release")' not in s:
               s = s.replace('signingConfig = signingConfigs.getByName("debug")',
                             'signingConfig = signingConfigs.getByName("release")', 1)
@@ -123,6 +123,7 @@ jobs:
           mkdir -p "$HOME/.android"
           cp android_debug.keystore "$HOME/.android/debug.keystore"
           chmod 600 "$HOME/.android/debug.keystore"
+          cp android_debug.keystore android/android_debug.keystore
 
       - name: Resolve dependencies
         run: flutter pub get
@@ -137,7 +138,7 @@ jobs:
       - name: Build release APK
         run: |
           BUILD_NUMBER=$((10000 + GITHUB_RUN_NUMBER))
-          flutter build apk --release --build-number=$BUILD_NUMBER --build-name=0.1.41
+          flutter build apk --release --build-number=$BUILD_NUMBER --build-name=0.1.42
 
       - name: Verify APKs and build checksums
         run: |
