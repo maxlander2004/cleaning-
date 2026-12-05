@@ -1,7 +1,7 @@
 name: synthra_player
 description: Module-driven media player for the Synthetiq module catalogue.
 publish_to: 'none'
-version: 0.1.20+21
+version: 0.1.21+22
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
@@ -43,6 +43,14 @@ dependencies:
   url_launcher: ^6.3.1
   open_file: ^3.5.10
   intl: ^0.19.0
+
+  # The download folder is chosen with the phone's own folder picker (SAF)
+  # instead of a typed path, so downloads land where the user expects without
+  # anyone copying a path by hand.
+  file_picker: ^11.0.3
+  # Android only allows writing outside the app's own storage with "All files
+  # access"; this asks for that one switch and explains it.
+  permission_handler: ^13.0.2
 
 dev_dependencies:
   flutter_test:

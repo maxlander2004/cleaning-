@@ -40,6 +40,27 @@ jobs:
           # release build has no network permission and a module cannot load a
           # single page. Add it to the main manifest before building.
           sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET" />\n    <application#' android/app/src/main/AndroidManifest.xml
+          # Downloads can be pointed at a folder the user picks with the system
+          # picker (Settings -> Download location). Writing there needs "All
+          # files access" on Android 11+, plus the legacy storage permission on
+          # older releases.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('android/app/src/main/AndroidManifest.xml')
+          s = p.read_text()
+          extra = (
+              '    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />\n'
+              '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />\n'
+              '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />\n'
+          )
+          if 'MANAGE_EXTERNAL_STORAGE' not in s:
+              marker = '<uses-permission android:name="android.permission.INTERNET" />'
+              s = s.replace(marker, marker + '\n' + extra, 1)
+          if 'requestLegacyExternalStorage' not in s:
+              s = s.replace('<application', '<application android:requestLegacyExternalStorage="true"', 1)
+          p.write_text(s)
+          PY
+          grep -q 'MANAGE_EXTERNAL_STORAGE' android/app/src/main/AndroidManifest.xml
           # Create the permissive network security config (see item 6).
           mkdir -p android/app/src/main/res/xml
           printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>' '<network-security-config>' '    <base-config cleartextTrafficPermitted="true">' '        <trust-anchors>' '            <certificates src="system" />' '        </trust-anchors>' '    </base-config>' '</network-security-config>' > android/app/src/main/res/xml/network_security_config.xml

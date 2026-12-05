@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -8,6 +10,7 @@ import '../core/plugin/plugin.dart';
 import '../core/plugin/plugin_manager.dart';
 import 'detail_screen.dart';
 import 'floating_plugin_switcher.dart';
+import 'section_screen.dart';
 import 'settings_screen.dart';
 import 'widgets.dart';
 
@@ -87,6 +90,14 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
+  MediaItem _mediaFrom(ContentItem item) => MediaItem(
+        id: item.id,
+        title: item.title,
+        poster: item.poster,
+        subtitle: item.subtitle,
+        payload: <String, dynamic>{'href': item.id, 'title': item.title},
+      );
+
   void _openDetail(ContentItem item) {
     final state = context.read<AppState>();
     final manager = context.read<PluginManager>();
@@ -99,16 +110,48 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     }
     if (module == null) return;
-    final media = MediaItem(
-      id: item.id,
-      title: item.title,
-      poster: item.poster,
-      subtitle: item.subtitle,
-      payload: <String, dynamic>{'href': item.id, 'title': item.title},
-    );
+    final target = module;
     Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => DetailScreen(module: module!, item: media)),
+      MaterialPageRoute(
+        builder: (_) => DetailScreen(module: target, item: _mediaFrom(item)),
+      ),
     );
+  }
+
+  Future<void> _saveItem(ContentItem item) async {
+    final state = context.read<AppState>();
+    final moduleId = context.read<PluginManager>().active?.id;
+    if (moduleId == null) return;
+    if (state.isSaved(moduleId, item.id)) {
+      showSnack(context, '${item.title} is already in your library.');
+      return;
+    }
+    await state.saveToLibrary(moduleId: moduleId, item: _mediaFrom(item));
+    if (!mounted) return;
+    showSnack(context, '${item.title} added to your library.');
+  }
+
+  void _openSection(HomeSection section) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => SectionScreen(
+          title: section.title,
+          items: section.items,
+          onItemTap: _openDetail,
+        ),
+      ),
+    );
+  }
+
+  /// The banner rotates through exactly the titles in the first row beneath
+  /// it, so what the user sees up top is what they can browse below.
+  List<ContentItem> get _heroItems {
+    for (final section in _sections) {
+      if (section.items.isNotEmpty) {
+        return section.items.take(6).toList(growable: false);
+      }
+    }
+    return const <ContentItem>[];
   }
 
   void _openSettings() {
@@ -166,9 +209,13 @@ class _HomeScreenState extends State<HomeScreen> {
           child: CustomScrollView(
             controller: _scrollController,
             slivers: [
-              if (active != null && hasSections && _sections.first.items.isNotEmpty)
+              if (active != null && _heroItems.isNotEmpty)
                 SliverToBoxAdapter(
-                  child: _HeroBanner(item: _sections.first.items.first),
+                  child: _HeroCarousel(
+                    items: _heroItems,
+                    onOpen: _openDetail,
+                    onSave: _saveItem,
+                  ),
                 ),
               if (_loading && !hasSections)
                 const SliverToBoxAdapter(child: _SkeletonRows())
@@ -210,7 +257,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     child: _ContentRow(
                       title: section.title,
                       items: section.items,
-                      onOpenFull: () {},
+                      onOpenFull: () => _openSection(section),
                       onItemTap: _openDetail,
                     ),
                   ),
@@ -234,22 +281,181 @@ class _HomeScreenState extends State<HomeScreen> {
 }
 
 
-class _HeroBanner extends StatelessWidget {
-  const _HeroBanner({required this.item});
-  final ContentItem item;
+/// The top banner. It shows one title from the first Home row at a time and
+/// advances to the next every [_HeroCarouselState._dwell], or as soon as the
+/// user swipes sideways.
+class _HeroCarousel extends StatefulWidget {
+  const _HeroCarousel({
+    required this.items,
+    required this.onOpen,
+    required this.onSave,
+  });
+
+  final List<ContentItem> items;
+  final void Function(ContentItem) onOpen;
+  final void Function(ContentItem) onSave;
+
+  @override
+  State<_HeroCarousel> createState() => _HeroCarouselState();
+}
+
+class _HeroCarouselState extends State<_HeroCarousel> {
+  /// How long a slide stays before the next one arrives.
+  static const Duration _dwell = Duration(seconds: 6);
+  static const Duration _slide = Duration(milliseconds: 600);
+
+  final PageController _controller = PageController();
+  Timer? _timer;
+  int _index = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _restartTimer();
+  }
+
+  @override
+  void didUpdateWidget(covariant _HeroCarousel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final listChanged = oldWidget.items.length != widget.items.length ||
+        (widget.items.isNotEmpty &&
+            (oldWidget.items.isEmpty ||
+                oldWidget.items.first.id != widget.items.first.id));
+    if (!listChanged) return;
+    _index = 0;
+    if (_controller.hasClients) _controller.jumpToPage(0);
+    _restartTimer();
+  }
+
+  void _restartTimer() {
+    _timer?.cancel();
+    if (widget.items.length < 2) return;
+    _timer = Timer.periodic(_dwell, (_) => _advance());
+  }
+
+  void _advance() {
+    if (!mounted || widget.items.length < 2) return;
+    final next = (_index + 1) % widget.items.length;
+    if (!_controller.hasClients) {
+      setState(() => _index = next);
+      return;
+    }
+    _controller.animateToPage(
+      next,
+      duration: _slide,
+      curve: Curves.easeInOutCubic,
+    );
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final height = MediaQuery.of(context).size.height * 0.6;
+    final items = widget.items;
+    final height = MediaQuery.sizeOf(context).height * 0.6;
     return SizedBox(
       height: height,
       width: double.infinity,
       child: Stack(
         fit: StackFit.expand,
         children: [
-          if ((item.backdrop ?? item.poster) != null)
+          PageView.builder(
+            controller: _controller,
+            itemCount: items.length,
+            onPageChanged: (value) {
+              setState(() => _index = value);
+              // Give the slide the user just landed on its full dwell time
+              // instead of letting a pending tick cut it short.
+              _restartTimer();
+            },
+            itemBuilder: (context, index) => _HeroSlide(
+              item: items[index],
+              onOpen: () => widget.onOpen(items[index]),
+              onSave: () => widget.onSave(items[index]),
+            ),
+          ),
+          Positioned(
+            top: 12,
+            left: 16,
+            child: IconButton(
+              icon: const Icon(Icons.search, color: Colors.white),
+              onPressed: () {},
+            ),
+          ),
+          const Positioned(
+            top: 12,
+            right: 16,
+            child: CircleAvatar(
+              radius: 16,
+              backgroundColor: Color(0xFF1C1E27),
+              child: Icon(Icons.person, size: 18, color: Colors.white70),
+            ),
+          ),
+          if (items.length > 1)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 10,
+              child: IgnorePointer(
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    for (var i = 0; i < items.length; i++)
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 250),
+                        margin: const EdgeInsets.symmetric(horizontal: 3),
+                        height: 5,
+                        width: i == _index ? 16 : 5,
+                        decoration: BoxDecoration(
+                          color: i == _index
+                              ? Colors.white
+                              : Colors.white38,
+                          borderRadius: BorderRadius.circular(3),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HeroSlide extends StatelessWidget {
+  const _HeroSlide({
+    required this.item,
+    required this.onOpen,
+    required this.onSave,
+  });
+
+  final ContentItem item;
+  final VoidCallback onOpen;
+  final VoidCallback onSave;
+
+  @override
+  Widget build(BuildContext context) {
+    final image = item.backdrop ?? item.poster;
+    final meta = <String>[
+      if (item.year != null) '${item.year}',
+      ...item.genres.take(2),
+      if (item.rating != null && item.rating! > 0)
+        '★ ${item.rating!.toStringAsFixed(1)}',
+    ];
+    return GestureDetector(
+      onTap: onOpen,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (image != null)
             Image.network(
-              (item.backdrop ?? item.poster)!,
+              image,
               fit: BoxFit.cover,
               errorBuilder: (_, __, ___) =>
                   Container(color: const Color(0xFF1C1E27)),
@@ -270,28 +476,10 @@ class _HeroBanner extends StatelessWidget {
               ),
             ),
           ),
-          // top icons
-          Positioned(
-            top: 12,
-            left: 16,
-            child: IconButton(
-              icon: const Icon(Icons.search, color: Colors.white),
-              onPressed: () {},
-            ),
-          ),
-          Positioned(
-            top: 12,
-            right: 16,
-            child: const CircleAvatar(
-              radius: 16,
-              backgroundColor: Color(0xFF1C1E27),
-              child: Icon(Icons.person, size: 18, color: Colors.white70),
-            ),
-          ),
           Positioned(
             left: 16,
             right: 16,
-            bottom: 24,
+            bottom: 34,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.center,
               mainAxisSize: MainAxisSize.min,
@@ -309,20 +497,24 @@ class _HeroBanner extends StatelessWidget {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  item.genres.isEmpty
-                      ? 'Science Fiction • Thriller'
-                      : item.genres.take(3).join(' • '),
+                  meta.isEmpty ? (item.subtitle ?? '') : meta.join(' • '),
                   style: const TextStyle(color: Colors.white70, fontSize: 13),
                   textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
                 const SizedBox(height: 14),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    _HeroAction(icon: Icons.add, label: 'My List', onTap: () {}),
+                    _HeroAction(
+                      icon: Icons.add,
+                      label: 'My List',
+                      onTap: onSave,
+                    ),
                     const SizedBox(width: 10),
                     FilledButton.icon(
-                      onPressed: () {},
+                      onPressed: onOpen,
                       icon: const Icon(Icons.play_arrow),
                       label: const Text('Play'),
                       style: FilledButton.styleFrom(
@@ -331,7 +523,11 @@ class _HeroBanner extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 10),
-                    _HeroAction(icon: Icons.info_outline, label: 'Info', onTap: () {}),
+                    _HeroAction(
+                      icon: Icons.info_outline,
+                      label: 'Info',
+                      onTap: onOpen,
+                    ),
                   ],
                 ),
               ],
@@ -454,9 +650,15 @@ class _ContentRow extends StatelessWidget {
                         ),
                   ),
                 ),
-                IconButton(
-                  icon: const Icon(Icons.chevron_right),
+                TextButton.icon(
                   onPressed: onOpenFull,
+                  icon: const Icon(Icons.chevron_right, size: 18),
+                  iconAlignment: IconAlignment.end,
+                  label: const Text('See all'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: Colors.white70,
+                    textStyle: const TextStyle(fontSize: 12.5),
+                  ),
                 ),
               ],
             ),

@@ -2,10 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/widgets.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import 'catalogue/catalogue_client.dart';
 import 'catalogue/module_installer.dart';
@@ -337,86 +340,177 @@ class AppState extends ChangeNotifier {
     required bool allowCancel,
   }) async {
     final externalDir = await getExternalStorageDirectory();
-    final publicDownloadsDir = await getDownloadsDirectory();
     if (!context.mounted) return false;
-    final choice = await showDialog<String>(
+    final choice = await showModalBottomSheet<String>(
       context: context,
-      barrierDismissible: allowCancel,
-      builder: (context) => SimpleDialog(
-        title: const Text('Where should downloads be saved?'),
-        children: [
-          SimpleDialogOption(
-            onPressed: externalDir == null
-                ? null
-                : () => Navigator.of(context).pop('external'),
-            child: Text(
-              externalDir == null
-                  ? 'External storage (not available)'
-                  : 'External storage (recommended)\n${externalDir.path}',
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 0, 20, 10),
+              child: Text(
+                'Where should downloads be saved?',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+              ),
             ),
-          ),
-          if (publicDownloadsDir != null)
-            SimpleDialogOption(
-              onPressed: () => Navigator.of(context).pop('downloads'),
-              child: Text('Public Downloads (advanced)\n${publicDownloadsDir.path}'),
+            ListTile(
+              leading: const Icon(Icons.folder_open),
+              title: const Text('Choose a folder'),
+              subtitle: const Text(
+                'Browse this phone and pick the folder yourself',
+              ),
+              onTap: () => Navigator.of(context).pop('pick'),
             ),
-          SimpleDialogOption(
-            onPressed: () => Navigator.of(context).pop('app'),
-            child: const Text('App storage (private)\nHidden from your file manager'),
-          ),
-          SimpleDialogOption(
-            onPressed: () => Navigator.of(context).pop('custom'),
-            child: const Text('Custom folder...\nType a path you created yourself'),
-          ),
-        ],
+            ListTile(
+              leading: const Icon(Icons.smartphone),
+              title: const Text('App storage (private)'),
+              subtitle: Text(
+                externalDir == null
+                    ? 'Not available on this device'
+                    : 'Hidden from your file manager · ${externalDir.path}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              onTap: () => Navigator.of(context).pop('app'),
+            ),
+            const SizedBox(height: 10),
+          ],
+        ),
       ),
     );
     if (choice == null) return false;
-    String value = '';
-    if (choice == 'custom') {
-      final controller = TextEditingController(text: downloadDir);
-      final entered = await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Custom download folder'),
-          content: TextField(
-            controller: controller,
-            decoration: const InputDecoration(
-              hintText: '/storage/emulated/0/MyDownloads',
-              helperText: 'Create the folder first, or enter a new path to create it.',
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(controller.text),
-              child: const Text('Use'),
-            ),
-          ],
-        ),
-      );
-      if (entered == null || entered.trim().isEmpty) return false;
-      final dir = Directory(entered.trim());
-      try {
-        if (!await dir.exists()) await dir.create(recursive: true);
-      } catch (_) {
-        return false;
-      }
-      value = dir.path;
-    } else if (choice == 'external' && externalDir != null) {
-      value = externalDir.path;
-    } else if (choice == 'downloads' && publicDownloadsDir != null) {
-      value = publicDownloadsDir.path;
-    } else if (choice == 'app') {
+
+    String value;
+    if (choice == 'app') {
       value = '';
+    } else if (choice == 'pick') {
+      if (!context.mounted) return false;
+      final picked = await _pickDownloadFolder(context);
+      if (picked == null) return false;
+      value = picked;
     } else {
       return false;
     }
     await setSetting(_kDownloadDir, value);
     await setSetting(_kDownloadDirChosen, '1');
+    return true;
+  }
+
+  /// Opens the system folder picker, proves the app can write inside the
+  /// chosen folder, then asks the user to confirm before saving the choice.
+  ///
+  /// The write probe matters: Android hands back a folder path for folders the
+  /// app may not be allowed to write to, and [DownloadService] silently falls
+  /// back to app storage when a path is unusable, which would look like the
+  /// setting being ignored. Better to say so at pick time.
+  Future<String?> _pickDownloadFolder(BuildContext context) async {
+    final picked = await FilePicker.getDirectoryPath(
+      dialogTitle: 'Choose a download folder',
+    );
+    if (picked == null || picked.trim().isEmpty) return null;
+    final directory = Directory(picked.trim());
+
+    var writable = await _canWriteTo(directory);
+    if (!writable) {
+      if (!context.mounted) return null;
+      await _askForAllFilesAccess(context);
+      writable = await _canWriteTo(directory);
+    }
+    if (!writable) {
+      if (context.mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Android still blocks Synthra from writing there, so that folder '
+              'was not used.',
+            ),
+          ),
+        );
+      }
+      return null;
+    }
+
+    if (!context.mounted) return null;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Use this folder?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              directory.path,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 10),
+            const Text(
+              'New downloads are saved here. You can change it again in '
+              'Settings.',
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('No'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Yes, use this folder'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true ? directory.path : null;
+  }
+
+  /// Writes and removes a tiny probe file: the only reliable way to know a
+  /// folder is usable, since the picker happily returns folders the app cannot
+  /// write to.
+  Future<bool> _canWriteTo(Directory directory) async {
+    try {
+      if (!await directory.exists()) await directory.create(recursive: true);
+      final probe = File(p.join(directory.path, '.synthra-write-test'));
+      await probe.writeAsString('ok', flush: true);
+      await probe.delete();
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// Explains the Android restriction and offers the one system switch that
+  /// lifts it. Returns whether the user went to grant it.
+  Future<bool> _askForAllFilesAccess(BuildContext context) async {
+    if (!context.mounted) return false;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Android needs permission for that folder'),
+        content: const Text(
+          'Folders outside Synthra\'s own storage can only be written to with '
+          '"All files access". Grant it on the next screen, come back, and pick '
+          'the folder again.\n\nPrefer not to? App storage always works.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Open settings'),
+          ),
+        ],
+      ),
+    );
+    if (go != true) return false;
+    await Permission.manageExternalStorage.request();
     return true;
   }
 
