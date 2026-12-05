@@ -188,7 +188,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return EmptyState(
         icon: Icons.extension_outlined,
         title: 'No module installed',
-        body: 'Synthra ships no sources of its own. Open Settings, install a '
+        body:             'Vesper ships no sources of its own. Open Settings, install a '
             'model from the catalogue, and Home will fill in from it.',
         action: FilledButton(
           onPressed: () => Navigator.of(context).push(

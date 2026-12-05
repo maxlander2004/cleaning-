@@ -51,7 +51,7 @@ class CatalogueClient {
             Dio(BaseOptions(
               connectTimeout: const Duration(seconds: 20),
               receiveTimeout: const Duration(minutes: 2),
-              headers: const {'User-Agent': 'SynthetiqPlayer/0.1'},
+              headers: const {'User-Agent': 'VesperPlayer/0.1'},
             ));
 
   final Dio _dio;

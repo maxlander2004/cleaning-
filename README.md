@@ -1,13 +1,22 @@
-# Synthetiq Player
+# Vesper Player
 
-An Android media app built around the [kas021/Synthetiq-Modules](https://github.com/kas021/Synthetiq-Modules)
-catalogue: install modules, browse and search them, play, download for offline
-use, and check for app updates. The shape is CloudStream / Stremio: a lean
-client plus a catalogue of content modules.
+> A module-driven Android media player. A lean client plus a catalogue of
+> content modules — the CloudStream / Stremio shape, built on Flutter.
 
-**Status: builds on CI, not yet run on a phone.** The GitHub Actions workflow
+**Status: builds on CI; not yet run on a phone.** The GitHub Actions workflow
 compiles a release APK; nobody has installed it and pressed play yet. Treat
 every screen as unverified until the first green build has been tried.
+
+## What it is
+
+Vesper ships no media and hosts nothing. Modules point at third-party sites;
+what they return, and whether you may watch it where you live, is on you and
+on whoever published the module. CloudStream is GPL-3.0 — copying its source
+would make this project GPL-3.0 too. Nothing here is derived from it.
+
+The catalogue is [kas021/Synthetiq-Modules](https://github.com/kas021/Synthetiq-Modules):
+install modules, browse and search them, play, download for offline use, and
+check for app updates.
 
 ## What a module is
 
@@ -47,13 +56,13 @@ See [docs/MODULE-RUNTIME.md](docs/MODULE-RUNTIME.md) for the bridge design.
 ## What is not done
 
 - **Signature verification.** Every release carries an Ed25519 `signature`, but
-the public key the official app checks against is not published. Packages are
-verified by SHA-256 against `SHA256SUMS` / `repository.json`; that proves the
-bytes match the catalogue, not who published them.
+  the public key the official app checks against is not published. Packages are
+  verified by SHA-256 against `SHA256SUMS` / `repository.json`; that proves the
+  bytes match the catalogue, not who published them.
 - **Manga and image modules.** The catalogue also ships `contentType: image`
-modules. The runtime loads them, but the UI is built around video.
+  modules. The runtime loads them, but the UI is built around video.
 - **The player on a real device.** media_kit's libmpv playback, the download
-queue and the WebView host have all never run outside CI.
+  queue and the WebView host have all never run outside CI.
 
 ## Stack
 
@@ -78,7 +87,7 @@ The repository ships no `android/` folder — a Gradle wrapper binary cannot be
 authored from here. CI generates it, and so should you:
 
 ```bash
-flutter create --platforms=android --org com.synthetiq --project-name synthetiq_player __scaffold
+flutter create --platforms=android --org com.synthetiq --project-name vesper_player __scaffold
 cp -r __scaffold/android . && rm -rf __scaffold
 sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET" />\n    <application#' \
   android/app/src/main/AndroidManifest.xml
@@ -109,7 +118,7 @@ lib/
       package_runtime.dart      inspection of an installed package
     downloads/download_service.dart  queue, HLS, resume, cleanup
     update/update_checker.dart  check.json auto-update
-  ui/                           8 screens + shared widgets
+  ui/                           screens + shared widgets
 ```
 
 ## Legal

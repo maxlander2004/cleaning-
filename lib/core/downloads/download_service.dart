@@ -56,7 +56,7 @@ class DownloadService {
         _dio = dio ??
             Dio(BaseOptions(
               connectTimeout: const Duration(seconds: 20),
-              headers: const {'User-Agent': 'SynthetiqPlayer/0.1'},
+              headers: const {'User-Agent': 'VesperPlayer/0.1'},
               followRedirects: true,
             ));
 

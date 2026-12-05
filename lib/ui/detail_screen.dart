@@ -325,8 +325,10 @@ class _DetailScreenState extends State<DetailScreen> {
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.only(bottom: 28),
+      body: Stack(
+        children: [
+          ListView(
+            padding: const EdgeInsets.only(bottom: 28),
         children: [
           if (detail?.backdrop != null)
             AspectRatio(
@@ -458,7 +460,24 @@ class _DetailScreenState extends State<DetailScreen> {
             ..._seasonGroups(detail.episodes),
           ],
           const SizedBox(height: 10),
-          if (_busy) const LinearProgressIndicator(minHeight: 2),
+        ],
+      ),
+          if (_busy)
+            Positioned.fill(
+              child: Container(
+                color: Colors.black54,
+                alignment: Alignment.center,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: const [
+                    CircularProgressIndicator(),
+                    SizedBox(height: 12),
+                    Text('Loading…',
+                        style: TextStyle(color: Colors.white70)),
+                  ],
+                ),
+              ),
+            ),
         ],
       ),
     );

@@ -8,8 +8,8 @@ import 'ui/shell.dart';
 /// Kept deliberately plain. `CardTheme`/`CardThemeData` and `Color.withValues`
 /// have both changed shape across recent Flutter releases, and this source has
 /// never been analyzed on a real SDK; stable APIs only.
-class SynthraApp extends StatelessWidget {
-  const SynthraApp({super.key});
+class VesperApp extends StatelessWidget {
+  const VesperApp({super.key});
 
   static const Color _violet = Color(0xFF2979FF);
   static const Color _teal = Color(0xFF39D2A4);
@@ -18,7 +18,7 @@ class SynthraApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Synthra',
+      title: 'Vesper',
       debugShowCheckedModeBanner: false,
       themeMode: ThemeMode.dark,
       theme: _theme(),

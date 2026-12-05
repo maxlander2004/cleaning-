@@ -27,7 +27,7 @@ class WebviewJsEngine {
                 connectTimeout: const Duration(seconds: 20),
                 receiveTimeout: const Duration(seconds: 45),
                 followRedirects: true,
-                headers: const {'User-Agent': 'SynthetiqPlayer/0.2'},
+                headers: const {'User-Agent': 'VesperPlayer/0.2'},
               ),
             ) {
     _controller = WebViewController()

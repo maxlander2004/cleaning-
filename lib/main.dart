@@ -33,7 +33,7 @@ Future<void> main() async {
           ChangeNotifierProvider.value(value: state),
           ChangeNotifierProvider.value(value: plugins),
         ],
-        child: const SynthraApp(),
+        child: const VesperApp(),
       ),
     );
   } on Object catch (error) {
