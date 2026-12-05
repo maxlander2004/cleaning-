@@ -228,6 +228,7 @@ Future<ProbeResult> probeSize({
   required Map<String, String> headers,
   required bool isHls,
   String? label,
+  String quality = 'auto',
   Dio? dio,
 }) async {
   final d = dio ??
@@ -249,7 +250,7 @@ Future<ProbeResult> probeSize({
   if (isHls) {
     lines.add('HEAD: skipped (HLS)');
     lines.add('Range probe: skipped (HLS)');
-    final hlsTotal = await estimateHlsSize(url: url, headers: headers, dio: d);
+    final hlsTotal = await estimateHlsSize(url: url, headers: headers, quality: quality, dio: d);
     if (hlsTotal != null && hlsTotal > 0) {
       total = hlsTotal;
       isEstimate = true;

@@ -285,7 +285,6 @@ class AppState extends ChangeNotifier {
     required StreamSource source,
     String? poster,
     String? payload,
-    int maxBytes = 0,
   }) =>
       downloads.enqueue(
         DownloadRequest(
@@ -298,7 +297,6 @@ class AppState extends ChangeNotifier {
           wifiOnly: wifiOnly,
           poster: poster,
           payload: payload ?? '{}',
-          maxBytes: maxBytes,
         ),
       );
 

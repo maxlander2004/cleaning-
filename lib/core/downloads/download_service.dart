@@ -38,10 +38,7 @@ class DownloadRequest {
     this.wifiOnly = false,
     this.poster,
     this.payload = '{}',
-    this.maxBytes = 0,
   });
-
-  final int maxBytes;
 
   final String itemKey;
   final String moduleId;
@@ -127,24 +124,10 @@ class DownloadService {
       headers: source.headers,
       isHls: isHls,
       label: label,
+      quality: source.quality.isNotEmpty ? source.quality : request.quality,
     );
     var bytesTotal = probe.total;
     var totalIsEstimate = probe.isEstimate;
-
-    // Enforce sane sizes: movies 1MB-1GB, episodes 1MB-600MB.
-    const minBytes = 1024 * 1024;
-    final isEpisode = request.itemKey.split(':').length >= 3;
-    final maxBytes = request.maxBytes > 0
-        ? request.maxBytes
-        : (isEpisode ? 600 * 1024 * 1024 : 1024 * 1024 * 1024);
-    if (bytesTotal > 0 && (bytesTotal < minBytes || bytesTotal > maxBytes)) {
-      throw DownloadException(
-        'Source size ${_formatBytes(bytesTotal)} is outside the allowed range '
-        '(${_formatBytes(minBytes)}-${_formatBytes(maxBytes)}). Pick a '
-        '480p/720p source.',
-      );
-    }
-
     final quality = request.quality != 'auto' && request.quality.isNotEmpty
         ? request.quality
         : source.quality;
@@ -634,16 +617,6 @@ class DownloadService {
           await progress(done, total);
           break;
         }
-        // Unknown size: enforce a hard upper bound to avoid infinite loops.
-        if (total <= 0) {
-          final cap = _maxBytesFor(entry);
-          if (done > cap) {
-            throw DownloadException(
-              'Download exceeded the allowed size '
-              '(${_formatBytes(cap)}) without a known end.',
-            );
-          }
-        }
         await progress(done, total);
       }
     } finally {
@@ -870,9 +843,8 @@ class DownloadService {
     String url,
     File target,
     Map<String, String> headers,
-    CancelToken token, {
-    int maxBytes = 1024 * 1024 * 1024,
-  }) async {
+    CancelToken token,
+  ) async {
     final h = _mergedHeaders(headers, url);
     final response = await _dio.get<ResponseBody>(
       url,
@@ -897,18 +869,9 @@ class DownloadService {
     }
     final sink = target.openWrite();
     var done = 0;
-    final cap = maxBytes;
     await for (final chunk in body.stream) {
       sink.add(chunk);
       done += chunk.length;
-      if (done > cap) {
-        await sink.flush();
-        await sink.close();
-        throw DownloadException(
-          'Download exceeded the allowed size '
-          '(${_formatBytes(cap)}) without a known end.',
-        );
-      }
     }
     await sink.flush();
     await sink.close();
@@ -992,11 +955,6 @@ class DownloadService {
     final extension = entry.kind == 'hls' ? 'ts' : 'mp4';
     return '${entry.id ?? DateTime.now().millisecondsSinceEpoch}'
         '_$stem.$extension';
-  }
-
-  static int _maxBytesFor(DownloadEntry entry) {
-    final isEpisode = entry.key.split(':').length >= 3;
-    return isEpisode ? 600 * 1024 * 1024 : 1024 * 1024 * 1024;
   }
 
   static String _safeFolderName(String title) {
