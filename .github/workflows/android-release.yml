@@ -40,7 +40,7 @@ jobs:
       # copy in only android/.
       - name: Generate Android platform scaffold
         run: |
-          flutter create --platforms=android --org com.synthetiq --project-name synthetiq_player __scaffold
+          flutter create --platforms=android --org com.synthetiq --project-name vesper_player __scaffold
           mkdir -p android
           cp -r __scaffold/android/. android/
           rm -rf __scaffold
