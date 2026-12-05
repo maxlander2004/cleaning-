@@ -37,7 +37,10 @@ class DownloadRequest {
     this.quality = 'auto',
     this.wifiOnly = false,
     this.poster,
+    this.maxBytes = 0,
   });
+
+  final int maxBytes;
 
   final String itemKey;
   final String moduleId;
@@ -107,7 +110,7 @@ class DownloadService {
       throw DownloadException('That source has no URL to download.');
     }
 
-    final label = [source.quality, source.serverName, request.title]
+          final label = [source.quality, source.serverName, request.title]
         .where((s) => s != null && s.toString().trim().isNotEmpty)
         .join(' ');
     final probe = await probeSize(
@@ -118,6 +121,20 @@ class DownloadService {
     );
     var bytesTotal = probe.total;
     var totalIsEstimate = probe.isEstimate;
+
+    // Enforce sane sizes: movies 1MB-1GB, episodes 1MB-600MB.
+    const minBytes = 1024 * 1024;
+    final isEpisode = request.itemKey.split(':').length >= 3;
+    final maxBytes = request.maxBytes > 0
+        ? request.maxBytes
+        : (isEpisode ? 600 * 1024 * 1024 : 1024 * 1024 * 1024);
+    if (bytesTotal > 0 && (bytesTotal < minBytes || bytesTotal > maxBytes)) {
+      throw DownloadException(
+        'Source size ${_formatBytes(bytesTotal)} is outside the allowed range '
+        '(${_formatBytes(minBytes)}-${_formatBytes(maxBytes)}). Pick a '
+        '480p/720p source.',
+      );
+    }
 
     final quality = request.quality != 'auto' && request.quality.isNotEmpty
         ? request.quality
@@ -435,9 +452,22 @@ class DownloadService {
 
       final doneFile = File(resultPath ?? target.path);
       final doneLen = await doneFile.length();
+      // Give the finished file a proper, single-file name instead of a hash.part.
+      final desiredName = _fileNameFor(entry);
+      final renamedFile = File(p.join(doneFile.parent.path, desiredName));
+      File finalFile = doneFile;
+      try {
+        if (doneFile.path != renamedFile.path) {
+          if (await renamedFile.exists()) await renamedFile.delete();
+          await doneFile.rename(renamedFile.path);
+          finalFile = renamedFile;
+        }
+      } catch (_) {
+        finalFile = doneFile;
+      }
       current = current.copyWith(
         status: 'done',
-        localPath: doneFile.path,
+        localPath: finalFile.path,
         bytesDone: doneLen,
         bytesTotal: doneLen,
         totalIsEstimate: false,
@@ -873,6 +903,15 @@ class DownloadService {
     final extension = entry.kind == 'hls' ? 'ts' : 'mp4';
     return '${entry.id ?? DateTime.now().millisecondsSinceEpoch}'
         '_$stem.$extension';
+  }
+
+  static String _formatBytes(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    if (bytes < 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
   }
 
   String _short(Object error) {

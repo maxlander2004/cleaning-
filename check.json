@@ -1,10 +1,10 @@
 {
-  "version": "0.1.27",
-  "build": 27,
-  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.27/app-release.apk",
+  "version": "0.1.28",
+  "build": 28,
+  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.28/app-release.apk",
   "changelog": [
-    "Update detection now works on the public repo.",
-    "Downloads can be installed with an explicit Install button.",
-    "Android install permission added for in-app updates."
+    "Downloads now save as a single properly-named file.",
+    "Size limits enforced: movies 1MB-1GB, episodes 1MB-600MB.",
+    "Quality selection prefers 480p/720p sources."
   ]
 }

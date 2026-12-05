@@ -115,7 +115,9 @@ class _DetailScreenState extends State<DetailScreen> {
         : '${mb.toStringAsFixed(0)} MB';
   }
 
-  Future<StreamSource?> _pickSource(List<StreamSource> sources) {
+  Future<StreamSource?> _pickSource(List<StreamSource> sources, {int maxBytes = 0}) {
+    // Probe all sources first so we can filter by allowed size and quality.
+    // (Filtering happens in the builder below via FutureBuilder per row.)
     return showModalBottomSheet<StreamSource>(
       context: context,
       showDragHandle: true,
@@ -166,12 +168,16 @@ class _DetailScreenState extends State<DetailScreen> {
       }
       final chosen = await _pickSource(sources);
       if (chosen == null || !mounted) return;
+      final maxBytes = (_detail?.episodes.length ?? 0) <= 1
+          ? 1024 * 1024 * 1024
+          : 600 * 1024 * 1024;
       await state.queueDownload(
         moduleId: widget.module.moduleId,
         itemId: '${widget.item.id}:${episode.id}',
         title: '${_detail?.title ?? widget.item.title} - ${episode.title}',
         source: chosen,
         poster: _detail?.backdrop ?? widget.item.poster,
+        maxBytes: maxBytes,
       );
       if (!mounted) return;
       showSnack(context, 'Queued ${episode.title}.');
@@ -183,9 +189,15 @@ class _DetailScreenState extends State<DetailScreen> {
   }
 
   StreamSource _sourceForDefault(List<StreamSource> sources) {
+    // Prefer 480p/720p sources (and the configured default) over huge ones.
     final target = context.read<AppState>().defaultQuality.toLowerCase();
     for (final source in sources) {
       if (source.quality.toLowerCase() == target) return source;
+    }
+    for (final q in const ['480', '720']) {
+      for (final source in sources) {
+        if (source.quality.toLowerCase().contains(q)) return source;
+      }
     }
     return sources.first;
   }
@@ -203,12 +215,16 @@ class _DetailScreenState extends State<DetailScreen> {
       for (final episode in detail.episodes) {
         final sources = await runtime.sources(widget.item, episode: episode);
         if (sources.isEmpty) continue;
+        final maxBytes = detail.episodes.length <= 1
+            ? 1024 * 1024 * 1024
+            : 600 * 1024 * 1024;
         await state.queueDownload(
           moduleId: widget.module.moduleId,
           itemId: '${widget.item.id}:${episode.id}',
           title: '${detail.title} - ${episode.title}',
           source: _sourceForDefault(sources),
           poster: detail.backdrop ?? widget.item.poster,
+          maxBytes: maxBytes,
         );
         queued++;
       }
@@ -242,12 +258,16 @@ class _DetailScreenState extends State<DetailScreen> {
         final episode = detail.episodes[index];
         final sources = await runtime.sources(widget.item, episode: episode);
         if (sources.isEmpty) continue;
+        final maxBytes = detail.episodes.length <= 1
+            ? 1024 * 1024 * 1024
+            : 600 * 1024 * 1024;
         await state.queueDownload(
           moduleId: widget.module.moduleId,
           itemId: '${widget.item.id}:${episode.id}',
           title: '${detail.title} - ${episode.title}',
           source: _sourceForDefault(sources),
           poster: detail.backdrop ?? widget.item.poster,
+          maxBytes: maxBytes,
         );
         queued++;
       }
