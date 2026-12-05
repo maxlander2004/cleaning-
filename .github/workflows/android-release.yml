@@ -143,7 +143,7 @@ jobs:
         run: |
           set -o pipefail
           BUILD_NUMBER=$((10000 + GITHUB_RUN_NUMBER))
-          flutter build apk --release --build-number=$BUILD_NUMBER --build-name=0.1.51 > build.log 2>&1 || { echo 'BUILD FAILED'; tail -60 build.log; exit 1; }
+          flutter build apk --release --build-number=$BUILD_NUMBER --build-name=0.1.52 > build.log 2>&1 || { echo 'BUILD FAILED'; tail -60 build.log; exit 1; }
 
       - name: Upload build log on failure
         if: failure()
@@ -171,8 +171,8 @@ jobs:
           echo "=== $APK ($(stat -c%s "$APK") bytes) ==="
           BADGING="$("$BT/aapt2" dump badging "$APK")"
           echo "$BADGING" | sed -n '1,3p'
-          PKG="$(echo "$BADGING" | sed -n "s/.*name='\([^']*\)'.*/\1/p" | head -1)"
-          VC="$(echo "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" | head -1)"
+          PKG="$(echo "$BADGING" | awk -F"'" '/^package: name=/{print $2; exit}')"
+          VC="$(echo "$BADGING" | awk -F"'" '/^package: name=/{print $4; exit}')"
           echo "package=$PKG versionCode=$VC"
           # Package id gate.
           if [ "$PKG" != "$PINNED_PKG" ]; then
