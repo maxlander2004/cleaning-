@@ -1,8 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:screen_brightness/screen_brightness.dart';
 
 import '../core/models.dart';
 
@@ -46,6 +48,13 @@ class SynthetiqControls extends StatefulWidget {
     required this.onLockChanged,
     required this.onAspectRatioTap,
     required this.onSubtitleTap,
+    required this.onSkipIntro,
+    required this.onPip,
+    required this.onPinchUpdate,
+    required this.autoplayNext,
+    required this.onAutoplayChanged,
+    this.zoom = 1.0,
+    this.pan = Offset.zero,
   });
 
   final VideoState videoState;
@@ -67,6 +76,13 @@ class SynthetiqControls extends StatefulWidget {
   final ValueChanged<bool> onLockChanged;
   final VoidCallback onAspectRatioTap;
   final VoidCallback onSubtitleTap;
+  final VoidCallback onSkipIntro;
+  final VoidCallback onPip;
+  final void Function(double scale, Offset pan) onPinchUpdate;
+  final bool autoplayNext;
+  final ValueChanged<bool> onAutoplayChanged;
+  final double zoom;
+  final Offset pan;
 
   @override
   State<SynthetiqControls> createState() => _SynthetiqControlsState();
@@ -92,6 +108,9 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
   Timer? _sideBarTimer;
   double _zoom = 1.0;
   Offset _pan = Offset.zero;
+  double _baseZoom = 1.0;
+  Offset _basePan = Offset.zero;
+  Offset _baseFocal = Offset.zero;
   bool _sheetOpen = false;
 
   @override
@@ -199,6 +218,7 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
     if (newSpeed != _speed) {
       _speed = newSpeed;
       widget.player.setRate(_speed);
+      HapticFeedback.lightImpact();
       if (mounted) setState(() {});
     }
   }
@@ -217,6 +237,9 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
     if (_locked) return;
     if (left) {
       _brightness = (_brightness - d.delta.dy / 300.0).clamp(0.0, 1.0);
+      try {
+        ScreenBrightness().setScreenBrightness(_brightness);
+      } catch (_) {}
     } else {
       _volume = (_volume - d.delta.dy / 300.0).clamp(0.0, 2.0);
       widget.player.setVolume(_volume * 100.0);
@@ -313,6 +336,21 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
       onHorizontalDragStart: _onHorizontalDragStart,
       onHorizontalDragUpdate: (d) => _onHorizontalDragUpdate(d, size),
       onHorizontalDragEnd: _onHorizontalDragEnd,
+      onScaleStart: (d) {
+        _baseZoom = _zoom;
+        _basePan = _pan;
+        _baseFocal = d.focalPoint;
+      },
+      onScaleUpdate: (d) {
+        if (d.pointerCount < 2) return;
+        final newZoom = (_baseZoom * d.scale).clamp(0.95, 4.0);
+        final snapped = (newZoom - 1.0).abs() < 0.05 ? 1.0 : newZoom;
+        final newPan = _basePan + (d.focalPoint - _baseFocal);
+        _zoom = snapped;
+        _pan = newPan;
+        widget.onPinchUpdate(snapped, newPan);
+      },
+      onScaleEnd: (_) {},
       child: Stack(
         children: [
           // video rendered by Video widget behind; this overlay on top
@@ -430,6 +468,18 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
               ),
               IconButton(icon: const Icon(Icons.download_outlined, color: Colors.white), onPressed: widget.onDownload),
               IconButton(
+                icon: Icon(
+                  widget.autoplayNext ? Icons.playlist_play : Icons.playlist_remove,
+                  color: Colors.white,
+                ),
+                tooltip: 'Auto-play next',
+                onPressed: () => widget.onAutoplayChanged(!widget.autoplayNext),
+              ),
+              IconButton(
+                icon: const Icon(Icons.picture_in_picture_alt, color: Colors.white),
+                onPressed: widget.onPip,
+              ),
+              IconButton(
                 icon: const Icon(Icons.lock_outline, color: Colors.white),
                 onPressed: () {
                   widget.onLockChanged(true);
@@ -522,6 +572,11 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
                     style: const TextStyle(color: Colors.white70, fontSize: 11),
                   ),
                   const Spacer(),
+                  IconButton(
+                    icon: const Icon(Icons.fast_forward, color: Colors.white, size: 20),
+                    tooltip: 'Skip intro (+85s)',
+                    onPressed: widget.onSkipIntro,
+                  ),
                   IconButton(
                     icon: const Icon(Icons.speed, color: Colors.white, size: 20),
                     onPressed: () {

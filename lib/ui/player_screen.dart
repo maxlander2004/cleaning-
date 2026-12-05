@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:pip/pip.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -59,6 +60,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   late int _currentEpisodeIndex;
   late List<Episode> _episodes;
   bool _locked = false;
+  bool _autoplayNext = true;
+  double _zoom = 1.0;
+  Offset _pan = Offset.zero;
   BoxFit _fit = BoxFit.contain;
   int _fitIndex = 0;
   final List<BoxFit> _fits = const [BoxFit.contain, BoxFit.cover, BoxFit.fill];
@@ -92,7 +96,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       if (mounted) setState(() => _error = m);
     });
     _player.stream.completed.listen((completed) {
-      if (completed && mounted && _episodes.isNotEmpty) {
+      if (completed && mounted && _autoplayNext && _episodes.isNotEmpty) {
         final next = _currentEpisodeIndex + 1;
         if (next < _episodes.length) {
           unawaited(_switchEpisode(next));
@@ -114,6 +118,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       final prefs = await SharedPreferences.getInstance();
       if (!mounted) return;
       setState(() => _allowAutoRotate = prefs.getBool('player_auto_rotate') ?? false);
+      setState(() => _autoplayNext = prefs.getBool('player_autoplay_next') ?? true);
       await _applyOrientation();
     } catch (_) {}
   }
@@ -221,6 +226,39 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     }
   }
 
+  void _skipIntro() {
+    final pos = _position + const Duration(seconds: 85);
+    unawaited(_player.seek(pos));
+  }
+
+  Future<void> _enterPip() async {
+    try {
+      final pip = Pip();
+      final supported = await pip.isSupported();
+      if (!supported || !mounted) return;
+      await pip.setup(const PipOptions(aspectRatioX: 16, aspectRatioY: 9));
+      await pip.start();
+    } catch (_) {
+      if (mounted) showSnack(context, 'PiP is not available on this device.');
+    }
+  }
+
+  void _onPinchUpdate(double scale, Offset pan) {
+    if (!mounted) return;
+    setState(() {
+      _zoom = scale;
+      _pan = pan;
+    });
+  }
+
+  Future<void> _setAutoplay(bool value) async {
+    setState(() => _autoplayNext = value);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('player_autoplay_next', value);
+    } catch (_) {}
+  }
+
   Future<void> _restoreSystemUi() async {
     await SystemChrome.setPreferredOrientations(const []);
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
@@ -260,10 +298,15 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         body: Stack(
           children: [
             Positioned.fill(
-              child: Video(
-                controller: _controller,
-                fit: _fit,
-                controls: (vs) => SynthetiqControls(
+              child: Transform(
+                transform: Matrix4.identity()
+                  ..translate(_pan.dx, _pan.dy)
+                  ..scale(_zoom),
+                alignment: Alignment.center,
+                child: Video(
+                  controller: _controller,
+                  fit: _fit,
+                  controls: (vs) => SynthetiqControls(
                   videoState: vs,
                   player: _player,
                   title: _currentItem.title,
@@ -300,8 +343,16 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                     });
                   },
                   onSubtitleTap: () {},
+                  onSkipIntro: _skipIntro,
+                  onPip: () => unawaited(_enterPip()),
+                  onPinchUpdate: _onPinchUpdate,
+                  autoplayNext: _autoplayNext,
+                  onAutoplayChanged: (v) => unawaited(_setAutoplay(v)),
+                  zoom: _zoom,
+                  pan: _pan,
                 ),
               ),
+            ),
             ),
             if (_error != null)
               Positioned.fill(

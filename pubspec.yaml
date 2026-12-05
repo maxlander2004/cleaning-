@@ -54,6 +54,8 @@ dependencies:
   # Android only allows writing outside the app's own storage with "All files
   # access"; this asks for that one switch and explains it.
   permission_handler: 12.0.1
+  screen_brightness: ^2.1.12
+  pip: ^0.0.4
 
 dev_dependencies:
   flutter_test:
