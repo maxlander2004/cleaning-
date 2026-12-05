@@ -461,10 +461,20 @@ class AppState extends ChangeNotifier {
 
   /// Restores settings, library and progress from a backup file produced by
   /// [exportBackup]. Downloads themselves are not re-fetched.
+  ///
+  /// Throws [FormatException] when the file is not a valid Vesper backup so the
+  /// caller can show a useful error instead of silently doing nothing.
   Future<void> importBackup(File file) async {
     final raw = await file.readAsString();
     final decoded = jsonDecode(raw);
-    if (decoded is! Map<String, dynamic>) return;
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('Backup file is not a JSON object.');
+    }
+    if (decoded['version'] != 1) {
+      throw FormatException(
+        'Unsupported backup version: ${decoded['version']}',
+      );
+    }
     final s = decoded['settings'];
     if (s is Map) {
       for (final entry in s.entries) {

@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:open_file/open_file.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
@@ -311,6 +312,28 @@ class SettingsScreen extends StatelessWidget {
               final picked = await FilePicker.pickFiles(type: FileType.any);
               final path = picked.isNotEmpty ? picked.single.path : null;
               if (path == null) return;
+              if (!context.mounted) return;
+              final confirm = await showDialog<bool>(
+                context: context,
+                builder: (context) => AlertDialog(
+                  title: const Text('Restore backup?'),
+                  content: const Text(
+                    'This overwrites current settings, library and progress. '
+                    'Downloads are not affected.',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.of(context).pop(false),
+                      child: const Text('Cancel'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.of(context).pop(true),
+                      child: const Text('Restore'),
+                    ),
+                  ],
+                ),
+              );
+              if (confirm != true || !context.mounted) return;
               try {
                 await context.read<AppState>().importBackup(File(path));
                 if (context.mounted) showSnack(context, 'Backup restored.');
@@ -337,6 +360,15 @@ class SettingsScreen extends StatelessWidget {
                     ),
                   ),
                   actions: [
+                    TextButton(
+                      onPressed: () async {
+                        await Clipboard.setData(ClipboardData(text: text));
+                        if (context.mounted) {
+                          showSnack(context, 'Crash log copied.');
+                        }
+                      },
+                      child: const Text('Copy'),
+                    ),
                     TextButton(
                       onPressed: () async {
                         await CrashLog.clear();
