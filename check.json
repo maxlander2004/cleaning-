@@ -1,7 +1,7 @@
 {
-  "version": "0.1.21",
-  "build": 22,
-  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.21/app-release.apk",
+  "version": "0.1.22",
+  "build": 23,
+  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.22/app-release.apk",
   "changelog": [
     "The Home banner now rotates through the top row: it changes to the next title every few seconds, and you can swipe it yourself.",
     "The arrow beside a row title now opens that row in full, as a grid you can scroll.",
