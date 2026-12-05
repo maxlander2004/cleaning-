@@ -187,6 +187,9 @@ class DownloadEntry {
     this.status = 'queued',
     this.bytesDone = 0,
     this.bytesTotal = 0,
+    this.totalIsEstimate = false,
+    this.speedBps = 0,
+    this.debugLog,
     this.localPath,
     this.error,
     this.headers = const {},
@@ -210,6 +213,9 @@ class DownloadEntry {
   final String status;
   final int bytesDone;
   final int bytesTotal;
+  final bool totalIsEstimate;
+  final int speedBps;
+  final String? debugLog;
   final String? localPath;
   final String? error;
   final Map<String, String> headers;
@@ -227,6 +233,9 @@ class DownloadEntry {
     String? status,
     int? bytesDone,
     int? bytesTotal,
+    bool? totalIsEstimate,
+    int? speedBps,
+    String? debugLog,
     String? localPath,
     String? error,
     bool? wifiOnly,
@@ -245,6 +254,9 @@ class DownloadEntry {
         status: status ?? this.status,
         bytesDone: bytesDone ?? this.bytesDone,
         bytesTotal: bytesTotal ?? this.bytesTotal,
+        totalIsEstimate: totalIsEstimate ?? this.totalIsEstimate,
+        speedBps: speedBps ?? this.speedBps,
+        debugLog: debugLog ?? this.debugLog,
         localPath: localPath ?? this.localPath,
         error: error ?? this.error,
         headers: headers,
@@ -266,6 +278,9 @@ class DownloadEntry {
         'status': status,
         'bytes_done': bytesDone,
         'bytes_total': bytesTotal,
+        'total_is_estimate': totalIsEstimate ? 1 : 0,
+        'speed_bps': speedBps,
+        'debug_log': debugLog,
         'local_path': localPath,
         'error': error,
         'headers': headers.entries.map((e) => '${e.key}\u0001${e.value}').join('\u0002'),
@@ -294,6 +309,9 @@ class DownloadEntry {
       status: (row['status'] as String?) ?? 'queued',
       bytesDone: (row['bytes_done'] as int?) ?? 0,
       bytesTotal: (row['bytes_total'] as int?) ?? 0,
+      totalIsEstimate: (row['total_is_estimate'] as int?) == 1,
+      speedBps: (row['speed_bps'] as int?) ?? 0,
+      debugLog: row['debug_log'] as String?,
       localPath: row['local_path'] as String?,
       error: row['error'] as String?,
       headers: headers,
@@ -323,7 +341,7 @@ class AppDatabase {
     final path = await getDatabasesPath();
     final opened = await openDatabase(
       p.join(path, 'synthetiq.db'),
-      version: 3,
+      version: 4,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -391,6 +409,9 @@ class AppDatabase {
         status TEXT,
         bytes_done INTEGER DEFAULT 0,
         bytes_total INTEGER DEFAULT 0,
+        total_is_estimate INTEGER DEFAULT 0,
+        speed_bps INTEGER DEFAULT 0,
+        debug_log TEXT,
         local_path TEXT,
         error TEXT,
         headers TEXT,
@@ -429,6 +450,19 @@ class AppDatabase {
           cache_key TEXT
         )
       ''');
+    }
+    if (oldVersion < 4) {
+      for (final col in [
+        'ALTER TABLE downloads ADD COLUMN total_is_estimate INTEGER DEFAULT 0',
+        'ALTER TABLE downloads ADD COLUMN speed_bps INTEGER DEFAULT 0',
+        'ALTER TABLE downloads ADD COLUMN debug_log TEXT',
+      ]) {
+        try {
+          await d.execute(col);
+        } on Object {
+          // Column may already exist; ignore.
+        }
+      }
     }
     if (oldVersion < 3) {
       for (final col in [

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
@@ -314,6 +315,11 @@ class _DownloadCard extends StatelessWidget {
           : Wrap(
               spacing: 4,
               children: [
+                IconButton(
+                  tooltip: 'View details',
+                  icon: const Icon(Icons.info_outline, size: 20),
+                  onPressed: () => _showDetails(context, entry),
+                ),
                 if (entry.status == 'running' || entry.status == 'queued')
                   IconButton(
                     tooltip: 'Pause',
@@ -335,6 +341,45 @@ class _DownloadCard extends StatelessWidget {
                 ),
               ],
             ),
+    );
+  }
+
+  void _showDetails(BuildContext context, DownloadEntry entry) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                entry.title,
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 8),
+              SelectableText(
+                entry.debugLog ?? 'No debug log available.',
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+              ),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: () {
+                  Clipboard.setData(
+                    ClipboardData(text: entry.debugLog ?? ''),
+                  );
+                  Navigator.of(context).pop();
+                },
+                icon: const Icon(Icons.copy),
+                label: const Text('Copy'),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -363,11 +408,7 @@ class _StatusIcon extends StatelessWidget {
       case 'canceled':
         return const Icon(Icons.cancel_outlined);
       default:
-        return const SizedBox(
-          width: 20,
-          height: 20,
-          child: CircularProgressIndicator(strokeWidth: 2),
-        );
+        return const Icon(Icons.downloading, color: Colors.white38);
     }
   }
 }
@@ -395,18 +436,51 @@ class _Subtitle extends StatelessWidget {
       case 'canceled':
         return const Text('Canceled', style: TextStyle(fontSize: 12));
       default:
+        final total = entry.bytesTotal;
+        final done = entry.bytesDone;
+        final percent = total > 0
+            ? (done / total * 100).clamp(0.0, 100.0).toStringAsFixed(1)
+            : '0.0';
+        final speed = entry.speedBps;
+        int etaSeconds = 0;
+        if (speed > 0 && total > done) {
+          etaSeconds = ((total - done) / speed).round();
+        }
+        String etaText = '';
+        if (etaSeconds > 0) {
+          if (etaSeconds < 60) {
+            etaText = 'less than a minute';
+          } else if (etaSeconds < 3600) {
+            etaText = '${(etaSeconds / 60).round()} min';
+          } else {
+            final h = etaSeconds ~/ 3600;
+            final m = (etaSeconds % 3600) ~/ 60;
+            etaText = m > 0 ? '$h h $m min' : '$h h';
+          }
+          etaText = 'about $etaText left';
+        }
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const SizedBox(height: 6),
-            LinearProgressIndicator(value: entry.progress, minHeight: 2),
+            LinearProgressIndicator(
+              value: total > 0 ? entry.progress : null,
+              minHeight: 2,
+            ),
             const SizedBox(height: 4),
             Text(
               '${entry.status} · ${entry.quality} · '
-              '${entry.bytesDone > 0 ? formatBytes(entry.bytesDone) : 'starting'}'
-              '${entry.bytesTotal > 0 ? ' / ${formatBytes(entry.bytesTotal)}' : '  (size unknown)'}',
+              '${done > 0 ? formatBytes(done) : 'starting'}'
+              '${total > 0 ? ' / ${entry.totalIsEstimate ? '~' : ''}${formatBytes(total)} - $percent%' : ' downloaded'}',
               style: const TextStyle(fontSize: 11, color: Colors.white38),
             ),
+            if (speed > 0 && total > 0) ...[
+              const SizedBox(height: 2),
+              Text(
+                '${formatBytes(speed)}/s${etaText.isNotEmpty ? ' - $etaText' : ''}',
+                style: const TextStyle(fontSize: 11, color: Colors.white38),
+              ),
+            ],
           ],
         );
     }

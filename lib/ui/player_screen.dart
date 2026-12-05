@@ -75,7 +75,12 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _state = context.read<AppState>();
-    _player = Player();
+    _player = Player(
+      configuration: const PlayerConfiguration(
+        bufferSize: 64 * 1024 * 1024,
+        logLevel: MPVLogLevel.warn,
+      ),
+    );
     _controller = VideoController(_player);
     _currentItem = widget.item;
     _currentEpisode = widget.episode;
@@ -132,8 +137,15 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   Future<void> _open() async {
     try {
+      final resume = await _state.resumeFor(widget.module.moduleId, _itemId);
       await _player.open(
-        Media(widget.source.url, httpHeaders: widget.source.headers),
+        Media(
+          widget.source.url,
+          httpHeaders: widget.source.headers,
+          start: resume != null && resume > 5000
+              ? Duration(milliseconds: resume)
+              : null,
+        ),
         play: true,
       );
       _subtitleTracks
@@ -142,10 +154,6 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       _audioTracks
         ..clear()
         ..addAll(_player.state.tracks.audio);
-      final resume = await _state.resumeFor(widget.module.moduleId, _itemId);
-      if (resume != null && resume > 5000) {
-        await _player.seek(Duration(milliseconds: resume));
-      }
     } on Object catch (error) {
       if (!mounted) return;
       setState(() => _error = error.toString());
@@ -154,6 +162,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   Future<void> _switchEpisode(int newIndex) async {
     if (newIndex < 0 || newIndex >= _episodes.length) return;
+    unawaited(_saveProgress());
     final state = _state;
     setState(() => _busy = true);
     try {
@@ -164,7 +173,20 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         return;
       }
       final chosen = sources.first;
-      await _player.open(Media(chosen.url, httpHeaders: chosen.headers), play: true);
+      final resume = await _state.resumeFor(
+        widget.module.moduleId,
+        '${_currentItem.id}:${_episodes[newIndex].id}',
+      );
+      await _player.open(
+        Media(
+          chosen.url,
+          httpHeaders: chosen.headers,
+          start: resume != null && resume > 5000
+              ? Duration(milliseconds: resume)
+              : null,
+        ),
+        play: true,
+      );
       setState(() {
         _currentEpisode = _episodes[newIndex];
         _currentEpisodeIndex = newIndex;

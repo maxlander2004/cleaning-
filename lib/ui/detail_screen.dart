@@ -1,4 +1,3 @@
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -6,6 +5,7 @@ import '../core/app_state.dart';
 import '../core/db/app_database.dart';
 import '../core/models.dart';
 import '../core/module/module_runtime.dart';
+import '../core/downloads/size_probe.dart';
 import 'player_screen.dart';
 import '../core/format.dart';
 import 'widgets.dart';
@@ -95,52 +95,16 @@ class _DetailScreenState extends State<DetailScreen> {
     }
   }
 
-  Future<int?> _contentLength(StreamSource source) async {
-    if (source.isHls) return null;
-    final dio = Dio();
-    // 1. HEAD
-    try {
-      final response = await dio.head(
-        source.url,
-        options: Options(
-          headers: source.headers,
-          validateStatus: (status) => status != null && status < 500,
-        ),
-      );
-      final direct = int.tryParse(
-        response.headers.value(Headers.contentLengthHeader) ?? '',
-      );
-      if (direct != null && direct > 0) return direct;
-    } on Object {
-      // Fall through.
-    }
-    // 2. Range GET
-    try {
-      final response = await dio.get<ResponseBody>(
-        source.url,
-        options: Options(
-          responseType: ResponseType.stream,
-          headers: {...source.headers, 'Range': 'bytes=0-0'},
-          validateStatus: (status) => status != null && (status == 200 || status == 206),
-        ),
-      );
-      final contentRange = response.headers.value('content-range');
-      if (contentRange != null && contentRange.contains('/')) {
-        final total = int.tryParse(contentRange.split('/').last.trim());
-        await response.data?.stream.drain();
-        if (total != null && total > 0) return total;
-      }
-      final length = int.tryParse(
-        response.headers.value(Headers.contentLengthHeader) ?? '',
-      );
-      await response.data?.stream.drain();
-      if (length != null && length > 0 && response.statusCode == 200) {
-        return length;
-      }
-    } on Object {
-      // Give up.
-    }
-    return null;
+  Future<ProbeResult> _probeSource(StreamSource source) async {
+    final label = [source.quality, source.serverName]
+        .where((s) => s != null && s.toString().trim().isNotEmpty)
+        .join(' ');
+    return probeSize(
+      url: source.url,
+      headers: source.headers,
+      isHls: source.isHls,
+      label: label,
+    );
   }
 
   String _megabytes(int bytes) {
@@ -160,22 +124,23 @@ class _DetailScreenState extends State<DetailScreen> {
         itemCount: sources.length,
         itemBuilder: (context, index) {
           final source = sources[index];
-          return FutureBuilder<int?>(
-            future: _contentLength(source),
+          return FutureBuilder<ProbeResult>(
+            future: _probeSource(source),
             builder: (context, snapshot) {
-              final size = snapshot.data;
-              final sizeText = source.isHls
-                  ? 'HLS stream'
-                  : size == null
-                      ? 'Unknown size'
-                      : formatBytes(size!);
+              final probe = snapshot.data;
+              final total = probe?.total ?? 0;
+              final sizeText = total <= 0
+                  ? (source.isHls ? 'HLS stream' : 'Unknown size')
+                  : '${probe!.isEstimate ? '~' : ''}${formatBytes(total)}';
               return ListTile(
                 leading: Icon(
                   source.isHls ? Icons.hd_outlined : Icons.movie_outlined,
                 ),
-                title: Text(source.quality.isEmpty ? 'auto' : source.quality),
+                title: Text(
+                  '${source.quality.isEmpty ? 'auto' : source.quality}  ·  $sizeText',
+                ),
                 subtitle: Text(
-                  '${source.isHls ? 'HLS stream' : 'Direct file'}  ·  $sizeText',
+                  source.isHls ? 'HLS stream' : 'Direct file',
                 ),
                 onTap: () => Navigator.of(context).pop(source),
               );
