@@ -201,20 +201,31 @@ class _PluginMenu extends StatelessWidget {
                 ),
               )
             else
-              ...plugins.map((plugin) {
-                final isActive = plugin.id == activeId;
-                return ListTile(
-                  leading: Icon(plugin.icon, color: Colors.white70),
-                  title: Text(plugin.name),
-                  trailing: isActive
-                      ? const Icon(Icons.check, color: Color(0xFF2979FF))
-                      : null,
-                  onTap: () async {
-                    await manager.select(plugin.id);
-                    if (context.mounted) Navigator.of(context).pop();
-                  },
-                );
-              }),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 320),
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final plugin in plugins)
+                      Builder(
+                        builder: (context) {
+                          final isActive = plugin.id == activeId;
+                          return ListTile(
+                            leading: Icon(plugin.icon, color: Colors.white70),
+                            title: Text(plugin.name),
+                            trailing: isActive
+                                ? const Icon(Icons.check, color: Color(0xFF2979FF))
+                                : null,
+                            onTap: () async {
+                              await manager.select(plugin.id);
+                              if (context.mounted) Navigator.of(context).pop();
+                            },
+                          );
+                        },
+                      ),
+                  ],
+                ),
+              ),
           ],
         ),
       ),

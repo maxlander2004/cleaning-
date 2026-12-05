@@ -1,10 +1,8 @@
 {
-  "version": "0.1.28",
-  "build": 28,
-  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.28/app-release.apk",
+  "version": "0.1.29",
+  "build": 29,
+  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.29/app-release.apk",
   "changelog": [
-    "Downloads now save as a single properly-named file.",
-    "Size limits enforced: movies 1MB-1GB, episodes 1MB-600MB.",
-    "Quality selection prefers 480p/720p sources."
+    "Plugin list in the switcher now scrolls when there are many installed plugins."
   ]
 }
