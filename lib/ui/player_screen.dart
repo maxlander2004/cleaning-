@@ -59,6 +59,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   late int _currentEpisodeIndex;
   late List<Episode> _episodes;
   bool _locked = false;
+  BoxFit _fit = BoxFit.contain;
+  int _fitIndex = 0;
+  final List<BoxFit> _fits = const [BoxFit.contain, BoxFit.cover, BoxFit.fill];
 
   String get _itemId => _currentEpisode == null
       ? _currentItem.id
@@ -259,7 +262,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
             Positioned.fill(
               child: Video(
                 controller: _controller,
-                fit: BoxFit.contain,
+                fit: _fit,
                 controls: (vs) => SynthetiqControls(
                   videoState: vs,
                   player: _player,
@@ -290,6 +293,13 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                   },
                   locked: _locked,
                   onLockChanged: (v) => setState(() => _locked = v),
+                  onAspectRatioTap: () {
+                    setState(() {
+                      _fitIndex = (_fitIndex + 1) % _fits.length;
+                      _fit = _fits[_fitIndex];
+                    });
+                  },
+                  onSubtitleTap: () {},
                 ),
               ),
             ),

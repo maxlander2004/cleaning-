@@ -44,6 +44,8 @@ class SynthetiqControls extends StatefulWidget {
     required this.onAudioSelect,
     required this.locked,
     required this.onLockChanged,
+    required this.onAspectRatioTap,
+    required this.onSubtitleTap,
   });
 
   final VideoState videoState;
@@ -63,6 +65,8 @@ class SynthetiqControls extends StatefulWidget {
   final ValueChanged<int> onAudioSelect;
   final bool locked;
   final ValueChanged<bool> onLockChanged;
+  final VoidCallback onAspectRatioTap;
+  final VoidCallback onSubtitleTap;
 
   @override
   State<SynthetiqControls> createState() => _SynthetiqControlsState();
@@ -522,12 +526,42 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
                   ),
                   IconButton(
                     icon: const Icon(Icons.aspect_ratio, color: Colors.white, size: 20),
-                    onPressed: () {},
+                    onPressed: widget.onAspectRatioTap,
                   ),
                   IconButton(
                     icon: const Icon(Icons.subtitles_outlined, color: Colors.white, size: 20),
                     onPressed: () {
                       _sheetOpen = true;
+                      showModalBottomSheet<void>(
+                        context: context,
+                        builder: (ctx) => SafeArea(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              ListTile(
+                                title: const Text('Off'),
+                                trailing: widget.selectedSubtitle == -1 ? const Icon(Icons.check) : null,
+                                onTap: () {
+                                  Navigator.pop(ctx);
+                                  widget.onSubtitleSelect(-1);
+                                },
+                              ),
+                              for (var i = 0; i < widget.subtitleTracks.length; i++)
+                                ListTile(
+                                  title: Text('Track ${i + 1}'),
+                                  trailing: widget.selectedSubtitle == i ? const Icon(Icons.check) : null,
+                                  onTap: () {
+                                    Navigator.pop(ctx);
+                                    widget.onSubtitleSelect(i);
+                                  },
+                                ),
+                            ],
+                          ),
+                        ),
+                      ).then((_) {
+                        _sheetOpen = false;
+                        _startHideTimer();
+                      });
                     },
                   ),
                   IconButton(
