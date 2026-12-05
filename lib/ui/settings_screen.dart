@@ -1,8 +1,12 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:open_file/open_file.dart';
 import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
+import '../core/crash_log.dart';
 import '../core/update/update_checker.dart';
 import 'modules_screen.dart';
 import 'widgets.dart';
@@ -260,6 +264,71 @@ class SettingsScreen extends StatelessWidget {
               final removed = await state.pruneDownloads();
               if (!context.mounted) return;
               showSnack(context, 'Removed $removed file(s).');
+            },
+          ),
+          const Divider(),
+          const SectionHeader('Backup'),
+          ListTile(
+            title: const Text('Export backup'),
+            subtitle: const Text('Save settings, library and progress to a JSON file.'),
+            trailing: const Icon(Icons.save_alt),
+            onTap: () async {
+              try {
+                final path = await context.read<AppState>().exportBackup();
+                if (context.mounted) showSnack(context, 'Backup saved to $path');
+              } on Object catch (e) {
+                if (context.mounted) showSnack(context, e.toString());
+              }
+            },
+          ),
+          ListTile(
+            title: const Text('Import backup'),
+            subtitle: const Text('Restore settings, library and progress from a JSON file.'),
+            trailing: const Icon(Icons.restore),
+            onTap: () async {
+              final picked = await FilePicker.pickFiles(type: FileType.any);
+              final path = picked.isNotEmpty ? picked.single.path : null;
+              if (path == null) return;
+              try {
+                await context.read<AppState>().importBackup(File(path));
+                if (context.mounted) showSnack(context, 'Backup restored.');
+              } on Object catch (e) {
+                if (context.mounted) showSnack(context, e.toString());
+              }
+            },
+          ),
+          ListTile(
+            title: const Text('Crash log'),
+            subtitle: const Text('View local error log captured on this device.'),
+            trailing: const Icon(Icons.bug_report_outlined),
+            onTap: () async {
+              final text = await CrashLog.read();
+              if (!context.mounted) return;
+              await showDialog<void>(
+                context: context,
+                builder: (context) => AlertDialog(
+                  title: const Text('Crash log'),
+                  content: SingleChildScrollView(
+                    child: SelectableText(
+                      text.isEmpty ? 'No errors recorded.' : text,
+                      style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                    ),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () async {
+                        await CrashLog.clear();
+                        if (context.mounted) Navigator.of(context).pop();
+                      },
+                      child: const Text('Clear'),
+                    ),
+                    TextButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('Close'),
+                    ),
+                  ],
+                ),
+              );
             },
           ),
           const Divider(),

@@ -377,6 +377,98 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Writes a best-effort JSON backup of settings, library, progress and
+  /// downloads to the app documents directory and returns its path.
+  Future<String> exportBackup() async {
+    final data = <String, dynamic>{
+      'version': 1,
+      'exportedAt': DateTime.now().toIso8601String(),
+      'settings': settings,
+      'library': library
+          .map((e) => {
+                'key': e.key,
+                'moduleId': e.moduleId,
+                'title': e.title,
+                'poster': e.poster,
+                'payload': e.payload,
+              })
+          .toList(),
+      'continueWatching': (await db.continueWatching(limit: 1000))
+          .map((e) => {
+                'key': e.key,
+                'moduleId': e.moduleId,
+                'itemId': e.itemId,
+                'episodeId': e.episodeId,
+                'title': e.title,
+                'subtitle': e.subtitle,
+                'poster': e.poster,
+                'payload': e.payload,
+                'episodeJson': e.episodeJson,
+                'season': e.season,
+                'episodeNumber': e.episodeNumber,
+                'lastQuality': e.lastQuality,
+                'positionMs': e.positionMs,
+                'durationMs': e.durationMs,
+              })
+          .toList(),
+    };
+    final dir = await getApplicationDocumentsDirectory();
+    final file = File('${dir.path}/vesper_backup.json');
+    await file.writeAsString(const JsonEncoder.withIndent('  ').convert(data));
+    return file.path;
+  }
+
+  /// Restores settings, library and progress from a backup file produced by
+  /// [exportBackup]. Downloads themselves are not re-fetched.
+  Future<void> importBackup(File file) async {
+    final raw = await file.readAsString();
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map<String, dynamic>) return;
+    final s = decoded['settings'];
+    if (s is Map) {
+      for (final entry in s.entries) {
+        await db.setSetting(entry.key.toString(), entry.value.toString());
+      }
+    }
+    final lib = decoded['library'];
+    if (lib is List) {
+      for (final row in lib.whereType<Map>()) {
+        await db.saveItem(
+          key: (row['key'] ?? '').toString(),
+          moduleId: (row['moduleId'] ?? '').toString(),
+          title: (row['title'] ?? '').toString(),
+          poster: row['poster']?.toString(),
+          payload: (row['payload'] ?? '{}').toString(),
+        );
+      }
+    }
+    final cw = decoded['continueWatching'];
+    if (cw is List) {
+      for (final row in cw.whereType<Map>()) {
+        await db.saveProgress(
+          (row['key'] ?? '').toString(),
+          (row['positionMs'] as num?)?.toInt() ?? 0,
+          (row['durationMs'] as num?)?.toInt() ?? 0,
+          moduleId: row['moduleId']?.toString(),
+          itemId: row['itemId']?.toString(),
+          episodeId: row['episodeId']?.toString(),
+          title: row['title']?.toString(),
+          subtitle: row['subtitle']?.toString(),
+          poster: row['poster']?.toString(),
+          payload: row['payload']?.toString(),
+          episodeJson: row['episodeJson']?.toString(),
+          season: (row['season'] as num?)?.toInt(),
+          episodeNumber: (row['episodeNumber'] as num?)?.toInt(),
+          lastQuality: row['lastQuality']?.toString(),
+        );
+      }
+    }
+    settings = await db.allSettings();
+    library = await db.savedItems();
+    continueWatchingList = await db.continueWatching();
+    notifyListeners();
+  }
+
   /// Ensures the user has picked a download location at least once. Returns
   /// false only when the user cancels the very first prompt and we should not
   /// proceed with a download.

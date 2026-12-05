@@ -503,7 +503,7 @@ class DownloadService {
   ) async {
     final id = entry.id;
     var existing = await target.exists() ? await target.length() : 0;
-    final storedMeta = id == null ? null : _resumeMetadata[id];
+    final storedMeta = id == null ? entry.resumeToken : entry.resumeToken;
     final baseHeaders = _mergedHeaders(entry.headers, entry.url);
     final requestHeaders = <String, String>{
       ...baseHeaders,
@@ -548,7 +548,8 @@ class DownloadService {
       if (storedMeta != null && storedMeta != newMeta && existing > 0) {
         existing = 0;
       }
-      _resumeMetadata[id] = newMeta;
+      // Persist the validator so a later process can resume too.
+      await _db.updateDownload(entry.copyWith(resumeToken: newMeta, status: 'running'));
     }
 
     final append = existing > 0 && response.statusCode == 206;

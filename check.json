@@ -1,8 +1,10 @@
 {
-  "version": "0.1.29",
-  "build": 29,
-  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.29/app-release.apk",
+  "version": "0.1.30",
+  "build": 30,
+  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.30/app-release.apk",
   "changelog": [
-    "Plugin list in the switcher now scrolls when there are many installed plugins."
+    "Downloads can resume after app restarts (persisted validator).",
+    "Module updates are detected in the catalogue list.",
+    "Backup export/import and local crash log added in Settings."
   ]
 }

@@ -198,21 +198,38 @@ class _ModulesPanelState extends State<ModulesPanel> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
-              trailing: installedIds.contains(module.moduleId)
-                  ? const Icon(Icons.check_circle, color: Color(0xFF39D2A4))
-                  : _installing == module.moduleId
-                      ? const SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : IconButton(
-                          tooltip: 'Install',
-                          icon: const Icon(Icons.add_circle_outline),
+              trailing: _installing == module.moduleId
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : () {
+                      final installed = state.installed
+                          .where((m) => m.moduleId == module.moduleId)
+                          .firstOrNull;
+                      final needsUpdate = installed != null &&
+                          compareVersions(module.version, installed.version) > 0;
+                      if (needsUpdate) {
+                        return IconButton(
+                          tooltip: 'Update',
+                          icon: const Icon(Icons.system_update_alt),
                           onPressed: module.checksum == null
                               ? null
                               : () => _install(state, module),
-                        ),
+                        );
+                      }
+                      if (installedIds.contains(module.moduleId)) {
+                        return const Icon(Icons.check_circle, color: Color(0xFF39D2A4));
+                      }
+                      return IconButton(
+                        tooltip: 'Install',
+                        icon: const Icon(Icons.add_circle_outline),
+                        onPressed: module.checksum == null
+                            ? null
+                            : () => _install(state, module),
+                      );
+                    }(),
             ),
           if (state.installed.isNotEmpty) ...[
             const SectionHeader('Installed'),

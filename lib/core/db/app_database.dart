@@ -190,6 +190,7 @@ class DownloadEntry {
     this.totalIsEstimate = false,
     this.speedBps = 0,
     this.debugLog,
+    this.resumeToken,
     this.localPath,
     this.error,
     this.headers = const {},
@@ -216,6 +217,7 @@ class DownloadEntry {
   final bool totalIsEstimate;
   final int speedBps;
   final String? debugLog;
+  final String? resumeToken;
   final String? localPath;
   final String? error;
   final Map<String, String> headers;
@@ -236,6 +238,7 @@ class DownloadEntry {
     bool? totalIsEstimate,
     int? speedBps,
     String? debugLog,
+    String? resumeToken,
     String? localPath,
     String? error,
     bool? wifiOnly,
@@ -257,6 +260,7 @@ class DownloadEntry {
         totalIsEstimate: totalIsEstimate ?? this.totalIsEstimate,
         speedBps: speedBps ?? this.speedBps,
         debugLog: debugLog ?? this.debugLog,
+        resumeToken: resumeToken ?? this.resumeToken,
         localPath: localPath ?? this.localPath,
         error: error ?? this.error,
         headers: headers,
@@ -281,6 +285,7 @@ class DownloadEntry {
         'total_is_estimate': totalIsEstimate ? 1 : 0,
         'speed_bps': speedBps,
         'debug_log': debugLog,
+        'resume_token': resumeToken,
         'local_path': localPath,
         'error': error,
         'headers': headers.entries.map((e) => '${e.key}\u0001${e.value}').join('\u0002'),
@@ -312,6 +317,7 @@ class DownloadEntry {
       totalIsEstimate: (row['total_is_estimate'] as int?) == 1,
       speedBps: (row['speed_bps'] as int?) ?? 0,
       debugLog: row['debug_log'] as String?,
+      resumeToken: row['resume_token'] as String?,
       localPath: row['local_path'] as String?,
       error: row['error'] as String?,
       headers: headers,
@@ -341,7 +347,7 @@ class AppDatabase {
     final path = await getDatabasesPath();
     final opened = await openDatabase(
       p.join(path, 'synthetiq.db'),
-      version: 4,
+      version: 5,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -412,6 +418,7 @@ class AppDatabase {
         total_is_estimate INTEGER DEFAULT 0,
         speed_bps INTEGER DEFAULT 0,
         debug_log TEXT,
+        resume_token TEXT,
         local_path TEXT,
         error TEXT,
         headers TEXT,
@@ -450,6 +457,13 @@ class AppDatabase {
           cache_key TEXT
         )
       ''');
+    }
+    if (oldVersion < 5) {
+      try {
+        await d.execute('ALTER TABLE downloads ADD COLUMN resume_token TEXT');
+      } on Object {
+        // Column may already exist; ignore.
+      }
     }
     if (oldVersion < 4) {
       for (final col in [

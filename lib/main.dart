@@ -1,14 +1,27 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 
 import 'app.dart';
 import 'core/app_state.dart';
+import 'core/crash_log.dart';
 import 'core/plugin/plugin_manager.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  FlutterError.onError = (details) {
+    FlutterError.presentError(details);
+    unawaited(CrashLog.record(details.exception, details.stack));
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    unawaited(CrashLog.record(error, stack));
+    return true;
+  };
 
   // libmpv backs every player in the app; it must be initialised once.
   MediaKit.ensureInitialized();
