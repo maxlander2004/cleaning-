@@ -198,6 +198,7 @@ class DownloadEntry {
     this.directory,
     this.poster,
     this.thumbnail,
+    this.payload = '{}',
   });
 
   final int? id;
@@ -226,12 +227,18 @@ class DownloadEntry {
   final String? directory;
   final String? poster;
   final String? thumbnail;
+  final String payload;
 
   double get progress =>
       bytesTotal <= 0 ? 0 : (bytesDone / bytesTotal).clamp(0.0, 1.0);
 
   DownloadEntry copyWith({
     int? id,
+    String? url,
+    String? kind,
+    String? quality,
+    Map<String, String>? headers,
+    String? payload,
     String? status,
     int? bytesDone,
     int? bytesTotal,
@@ -251,9 +258,9 @@ class DownloadEntry {
         key: key,
         moduleId: moduleId,
         title: title,
-        url: url,
-        kind: kind,
-        quality: quality,
+        url: url ?? this.url,
+        kind: kind ?? this.kind,
+        quality: quality ?? this.quality,
         status: status ?? this.status,
         bytesDone: bytesDone ?? this.bytesDone,
         bytesTotal: bytesTotal ?? this.bytesTotal,
@@ -263,7 +270,8 @@ class DownloadEntry {
         resumeToken: resumeToken ?? this.resumeToken,
         localPath: localPath ?? this.localPath,
         error: error ?? this.error,
-        headers: headers,
+        headers: headers ?? this.headers,
+        payload: payload ?? this.payload,
         createdAt: createdAt,
         wifiOnly: wifiOnly ?? this.wifiOnly,
         directory: directory ?? this.directory,
@@ -294,6 +302,7 @@ class DownloadEntry {
         'directory': directory,
         'poster': poster,
         'thumbnail': thumbnail,
+        'payload': payload,
       };
 
   factory DownloadEntry.fromRow(Map<String, Object?> row) {
@@ -328,6 +337,7 @@ class DownloadEntry {
       directory: row['directory'] as String?,
       poster: row['poster'] as String?,
       thumbnail: row['thumbnail'] as String?,
+      payload: (row['payload'] as String?) ?? '{}',
     );
   }
 }
@@ -347,7 +357,7 @@ class AppDatabase {
     final path = await getDatabasesPath();
     final opened = await openDatabase(
       p.join(path, 'synthetiq.db'),
-      version: 5,
+      version: 6,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -426,7 +436,8 @@ class AppDatabase {
         wifi_only INTEGER DEFAULT 0,
         directory TEXT,
         poster TEXT,
-        thumbnail TEXT
+        thumbnail TEXT,
+        payload TEXT
       )
     ''');
     await d.execute('''
@@ -461,6 +472,13 @@ class AppDatabase {
     if (oldVersion < 5) {
       try {
         await d.execute('ALTER TABLE downloads ADD COLUMN resume_token TEXT');
+      } on Object {
+        // Column may already exist; ignore.
+      }
+    }
+    if (oldVersion < 6) {
+      try {
+        await d.execute('ALTER TABLE downloads ADD COLUMN payload TEXT');
       } on Object {
         // Column may already exist; ignore.
       }

@@ -439,6 +439,7 @@ class ModuleWebViewRuntime implements ModuleRuntime {
           StreamSource(
             url: url,
             type: _typeOf(server['streamType'] ?? server['type'], url),
+            streamType: (server['streamType'] ?? server['type'])?.toString(),
             quality: (server['name'] ??
                     server['quality'] ??
                     (server['height'] == null ? 'auto' : '${server['height']}p'))
@@ -457,6 +458,7 @@ class ModuleWebViewRuntime implements ModuleRuntime {
           StreamSource(
             url: url,
             type: _typeOf(result['streamType'] ?? result['type'], url),
+            streamType: (result['streamType'] ?? result['type'])?.toString(),
             quality: (result['quality'] ?? 'auto').toString(),
             headers: _headersOf(result['headers']),
           ),

@@ -29,8 +29,10 @@ class AppState extends ChangeNotifier {
     DownloadService? downloadService,
     ModuleInstaller? moduleInstaller,
   })  : catalogue = catalogueClient ?? CatalogueClient(),
-        downloads = downloadService ?? DownloadService(),
-        installer = moduleInstaller ?? ModuleInstaller();
+        installer = moduleInstaller ?? ModuleInstaller() {
+    downloads = downloadService ??
+        DownloadService(sourceResolver: _resolveDownloadSource);
+  }
 
   static const String _kRepositoryUrl = 'repositoryUrl';
   static const String _kUpdateUrl = 'updateUrl';
@@ -42,7 +44,7 @@ class AppState extends ChangeNotifier {
 
   final AppDatabase db = AppDatabase.instance;
   final CatalogueClient catalogue;
-  final DownloadService downloads;
+  late final DownloadService downloads;
   final ModuleInstaller installer;
 
   CatalogueSnapshot? snapshot;
@@ -282,6 +284,7 @@ class AppState extends ChangeNotifier {
     required String title,
     required StreamSource source,
     String? poster,
+    String? payload,
     int maxBytes = 0,
   }) =>
       downloads.enqueue(
@@ -294,6 +297,7 @@ class AppState extends ChangeNotifier {
           quality: defaultQuality,
           wifiOnly: wifiOnly,
           poster: poster,
+          payload: payload ?? '{}',
           maxBytes: maxBytes,
         ),
       );
@@ -327,6 +331,43 @@ class AppState extends ChangeNotifier {
     if (id == null) return;
     await downloads.resume(id);
     await _reloadDownloads();
+  }
+
+  Future<StreamSource?> _resolveDownloadSource(DownloadEntry entry) async {
+    InstalledModule? module;
+    for (final m in installed) {
+      if (m.moduleId == entry.moduleId) {
+        module = m;
+        break;
+      }
+    }
+    if (module == null) return null;
+    if (entry.payload.trim().isEmpty || entry.payload.trim() == '{}') return null;
+    try {
+      final decoded = jsonDecode(entry.payload);
+      if (decoded is! Map) return null;
+      final item = MediaItem.fromJson(Map<String, dynamic>.from(decoded));
+      final runtime = await runtimeFor(module);
+      final parts = entry.key.split(':');
+      final itemId = parts.length > 1 ? parts.sublist(1).join(':') : '';
+      Episode? episode;
+      if (itemId.contains(':')) {
+        final idx = itemId.lastIndexOf(':');
+        episode = Episode(id: itemId.substring(idx + 1), title: '');
+      }
+      final sources = await runtime.sources(item, episode: episode);
+      if (sources.isEmpty) return null;
+      var chosen = sources.first;
+      for (final s in sources) {
+        if (s.quality == entry.quality) {
+          chosen = s;
+          break;
+        }
+      }
+      return chosen;
+    } on Object {
+      return null;
+    }
   }
 
   Future<int> pruneDownloads() async {

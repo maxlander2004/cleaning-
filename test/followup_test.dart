@@ -25,4 +25,20 @@ void main() {
     final restored = DownloadEntry.fromRow(row);
     expect(restored.resumeToken, 'etag-123');
   });
+
+  test('StreamSource treats type hls as HLS even for tokenized URLs', () {
+    final source = StreamSource(
+      url: 'https://og.bakayaro.live/stream/abc123token',
+      type: 'hls',
+    );
+    expect(source.isHls, isTrue);
+  });
+
+  test('StreamSource treats type mp4 as direct even for tokenized URLs', () {
+    final source = StreamSource(
+      url: 'https://og.bakayaro.live/stream/abc123token',
+      type: 'mp4',
+    );
+    expect(source.isHls, isFalse);
+  });
 }

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -177,6 +179,7 @@ class _DetailScreenState extends State<DetailScreen> {
         title: '${_detail?.title ?? widget.item.title} - ${episode.title}',
         source: chosen,
         poster: _detail?.backdrop ?? widget.item.poster,
+        payload: jsonEncode(widget.item.toJson()),
         maxBytes: maxBytes,
       );
       if (!mounted) return;
@@ -224,6 +227,7 @@ class _DetailScreenState extends State<DetailScreen> {
           title: '${detail.title} - ${episode.title}',
           source: _sourceForDefault(sources),
           poster: detail.backdrop ?? widget.item.poster,
+          payload: jsonEncode(widget.item.toJson()),
           maxBytes: maxBytes,
         );
         queued++;
@@ -267,6 +271,7 @@ class _DetailScreenState extends State<DetailScreen> {
           title: '${detail.title} - ${episode.title}',
           source: _sourceForDefault(sources),
           poster: detail.backdrop ?? widget.item.poster,
+          payload: jsonEncode(widget.item.toJson()),
           maxBytes: maxBytes,
         );
         queued++;

@@ -211,12 +211,25 @@ class UpdateChecker {
     UpdateInfo info, {
     void Function(double progress)? onProgress,
   }) async {
-    final dir = await getTemporaryDirectory();
-    final target = File(p.join(dir.path, 'vesper-${info.version}.apk'));
+    // Save to external storage when possible: the system package installer
+    // cannot read files in the app-private cache directory on Android 11+.
+    Directory dir;
+    try {
+      dir = await getExternalStorageDirectory() ?? await getTemporaryDirectory();
+    } on Object {
+      dir = await getTemporaryDirectory();
+    }
+    var updateDir = Directory(p.join(dir.path, 'updates'));
+    try {
+      if (!await updateDir.exists()) await updateDir.create(recursive: true);
+    } catch (_) {
+      updateDir = await getTemporaryDirectory();
+    }
+    final target = File(p.join(updateDir.path, 'vesper-${info.version}.apk'));
 
     // Clean up older cached APKs so the phone isn't left with stale files.
     try {
-      for (final f in dir.listSync()) {
+      for (final f in updateDir.listSync()) {
         if (f is File && f.path.endsWith('.apk') && f.path != target.path) {
           await f.delete();
         }

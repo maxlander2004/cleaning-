@@ -418,9 +418,9 @@ class StreamSource {
   final bool requiresHeaders;
 
   bool get isHls {
-    final explicit = (streamType ?? '').toLowerCase();
+    final explicit = (streamType ?? type).toLowerCase();
     if (explicit == 'hls' || explicit.contains('m3u')) return true;
-    if (explicit == 'mp4' || explicit == 'mp4') return false;
+    if (explicit == 'mp4' || explicit == 'file' || explicit == 'direct') return false;
     final ct = (contentType ?? '').toLowerCase();
     if (ct.contains('mpegurl') || ct.contains('x-mpegurl')) return true;
     final uri = Uri.tryParse(url);

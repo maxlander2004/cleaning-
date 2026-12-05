@@ -103,7 +103,10 @@ class SettingsScreen extends StatelessWidget {
         ),
       );
       if (install == true && context.mounted) {
-        await OpenFile.open(file.path);
+        await OpenFile.open(
+          file.path,
+          type: 'application/vnd.android.package-archive',
+        );
       }
     } on Object catch (error) {
       if (!context.mounted) return;

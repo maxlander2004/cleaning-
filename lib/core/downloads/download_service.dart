@@ -37,6 +37,7 @@ class DownloadRequest {
     this.quality = 'auto',
     this.wifiOnly = false,
     this.poster,
+    this.payload = '{}',
     this.maxBytes = 0,
   });
 
@@ -50,6 +51,7 @@ class DownloadRequest {
   final String quality;
   final bool wifiOnly;
   final String? poster;
+  final String payload;
 }
 
 /// A serial download queue.
@@ -58,8 +60,11 @@ class DownloadRequest {
 /// are the quickest way to get rate limited, and a queue makes "download all of
 /// season 2" degrade gracefully when episode 7 fails.
 class DownloadService {
-  DownloadService({AppDatabase? database, Dio? dio})
-      : _db = database ?? AppDatabase.instance,
+  DownloadService({
+    AppDatabase? database,
+    Dio? dio,
+    Future<StreamSource?> Function(DownloadEntry entry)? sourceResolver,
+  })  : _db = database ?? AppDatabase.instance,
         _dio = dio ??
             Dio(BaseOptions(
               connectTimeout: const Duration(seconds: 20),
@@ -68,10 +73,12 @@ class DownloadService {
                     'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
               },
               followRedirects: true,
-            ));
+            )),
+        _sourceResolver = sourceResolver;
 
   final AppDatabase _db;
   final Dio _dio;
+  final Future<StreamSource?> Function(DownloadEntry entry)? _sourceResolver;
   final Map<int, CancelToken> _tokens = {};
   final Set<int> _paused = {};
   final StreamController<void> _changes = StreamController<void>.broadcast();
@@ -155,6 +162,7 @@ class DownloadService {
       wifiOnly: request.wifiOnly,
       directory: request.directory,
       poster: request.poster,
+      payload: request.payload,
     ));
     if (id > 0) {
       _wifiOnlyById[id] = request.wifiOnly;
@@ -322,7 +330,8 @@ class DownloadService {
     await subscription.cancel();
   }
 
-  Future<void> _run(DownloadEntry entry, {int index = 1, int total = 1}) async {
+  Future<void> _run(DownloadEntry initialEntry, {int index = 1, int total = 1}) async {
+    var entry = initialEntry;
     final id = entry.id;
     if (id == null) return;
     final token = CancelToken();
@@ -351,13 +360,13 @@ class DownloadService {
         root = baseRoot;
         if (!await root.exists()) await root.create(recursive: true);
       }
-      final jobHash = sha256
+      var jobHash = sha256
           .convert(utf8.encode('${entry.key}|${entry.url}'))
           .toString()
           .substring(0, 16);
-      final jobDir = Directory(p.join(root.path, jobHash));
+      var jobDir = Directory(p.join(root.path, jobHash));
       if (!await jobDir.exists()) await jobDir.create(recursive: true);
-      final target = File(p.join(jobDir.path, '$jobHash.part'));
+      var target = File(p.join(jobDir.path, '$jobHash.part'));
 
       if (await target.exists()) {
         current = current.copyWith(bytesDone: await target.length());
@@ -437,10 +446,41 @@ class DownloadService {
             resultPath = target.path;
           }
           break;
-        } on Object catch (_) {
+        } on Object catch (error) {
           if (token.isCancelled) {
             if (_paused.contains(id)) throw _PauseSignal();
             throw _CancelSignal();
+          }
+          // Refresh an expired signed link once, then retry from scratch.
+          if (_sourceResolver != null && _isExpiredError(error)) {
+            final refreshed = await _refreshEntry(entry);
+            if (refreshed != null) {
+              entry = refreshed;
+              current = current.copyWith(
+                url: refreshed.url,
+                headers: refreshed.headers,
+                kind: refreshed.kind,
+                quality: refreshed.quality,
+                bytesDone: 0,
+                bytesTotal: refreshed.bytesTotal,
+                totalIsEstimate: refreshed.totalIsEstimate,
+                debugLog: refreshed.debugLog,
+                resumeToken: null,
+                error: '',
+              );
+              await _db.updateDownload(current);
+              _changes.add(null);
+              // Recompute the job folder for the new URL.
+              jobHash = sha256
+                  .convert(utf8.encode('${entry.key}|${entry.url}'))
+                  .toString()
+                  .substring(0, 16);
+              jobDir = Directory(p.join(root.path, jobHash));
+              if (!await jobDir.exists()) await jobDir.create(recursive: true);
+              target = File(p.join(jobDir.path, '$jobHash.part'));
+              attempt = 0;
+              continue;
+            }
           }
           attempt++;
           if (attempt >= maxAttempts) rethrow;
@@ -777,6 +817,13 @@ class DownloadService {
     final indexFile = File(p.join(jobDir.path, 'index.m3u8'));
     if (await indexFile.exists()) await indexFile.delete();
 
+    final mergedLen = await mergedFile.length();
+    if (mergedLen < 1024) {
+      throw DownloadException(
+        'The downloaded file is too small (${mergedLen} B); the stream may '
+        'have expired or returned an error page.',
+      );
+    }
     _lastHlsEstimate = estimatedTotal;
     return mergedFile.path;
   }
@@ -913,6 +960,45 @@ class DownloadService {
       return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
     }
     return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+  }
+
+  bool _isExpiredError(Object error) {
+    final text = error.toString().toLowerCase();
+    return text.contains('404') ||
+        text.contains('410') ||
+        text.contains('expired') ||
+        text.contains('range not satisfiable');
+  }
+
+  Future<DownloadEntry?> _refreshEntry(DownloadEntry entry) async {
+    if (_sourceResolver == null) return null;
+    try {
+      final source = await _sourceResolver!(entry);
+      if (source == null || source.url.isEmpty || source.url == entry.url) {
+        return null;
+      }
+      final label = [source.quality, source.serverName, entry.title]
+          .where((s) => s != null && s.toString().trim().isNotEmpty)
+          .join(' ');
+      final probe = await probeSize(
+        url: source.url,
+        headers: source.headers,
+        isHls: source.isHls,
+        label: label,
+      );
+      return entry.copyWith(
+        url: source.url,
+        headers: source.headers,
+        kind: source.isHls ? 'hls' : 'file',
+        quality: source.quality.isNotEmpty ? source.quality : entry.quality,
+        bytesTotal: probe.total > 0 ? probe.total : entry.bytesTotal,
+        totalIsEstimate: probe.isEstimate,
+        debugLog: probe.debugLog,
+        resumeToken: null,
+      );
+    } on Object {
+      return null;
+    }
   }
 
   String _short(Object error) {
