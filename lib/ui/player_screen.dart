@@ -154,6 +154,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   Future<void> _switchEpisode(int newIndex) async {
     if (newIndex < 0 || newIndex >= _episodes.length) return;
+    unawaited(_saveProgress());
     final state = _state;
     setState(() => _busy = true);
     try {
@@ -165,6 +166,11 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       }
       final chosen = sources.first;
       await _player.open(Media(chosen.url, httpHeaders: chosen.headers), play: true);
+      final resume = await _state.resumeFor(widget.module.moduleId,
+          '${_currentItem.id}:${_episodes[newIndex].id}');
+      if (resume != null && resume > 5000) {
+        await _player.seek(Duration(milliseconds: resume));
+      }
       setState(() {
         _currentEpisode = _episodes[newIndex];
         _currentEpisodeIndex = newIndex;
