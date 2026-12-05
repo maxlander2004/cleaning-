@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../db/app_database.dart';
 import '../models.dart';
+import 'download_notifications.dart';
 
 class DownloadException implements Exception {
   DownloadException(this.message);
@@ -249,6 +250,14 @@ class DownloadService {
     if (_running) return;
     _running = true;
     try {
+      final all = await _db.downloads();
+      final total = all
+          .where((e) =>
+              e.status == 'queued' ||
+              e.status == 'running' ||
+              e.status == 'paused')
+          .length;
+      var index = 0;
       while (true) {
         final next = await _db.nextQueued();
         if (next == null) break;
@@ -259,10 +268,12 @@ class DownloadService {
             continue;
           }
         }
-        await _run(next);
+        index++;
+        await _run(next, index: index, total: total);
       }
     } finally {
       _running = false;
+      await DownloadNotificationManager.instance.stop();
       _changes.add(null);
     }
   }
@@ -283,7 +294,7 @@ class DownloadService {
     await subscription.cancel();
   }
 
-  Future<void> _run(DownloadEntry entry) async {
+  Future<void> _run(DownloadEntry entry, {int index = 1, int total = 1}) async {
     final id = entry.id;
     if (id == null) return;
     final token = CancelToken();
@@ -291,6 +302,14 @@ class DownloadService {
     var current = entry.copyWith(status: 'running', error: '');
     await _db.updateDownload(current);
     _changes.add(null);
+    unawaited(DownloadNotificationManager.instance.start());
+    unawaited(DownloadNotificationManager.instance.update(
+      title: entry.title,
+      doneBytes: entry.bytesDone,
+      totalBytes: entry.bytesTotal,
+      current: index,
+      queued: total,
+    ));
 
     try {
       final baseRoot = await downloadRoot();
@@ -318,16 +337,23 @@ class DownloadService {
       }
 
       DateTime _lastProgress = DateTime.fromMillisecondsSinceEpoch(0);
-      Future<void> progress(int done, int total) async {
+      Future<void> progress(int done, int bytesTotal) async {
         final now = DateTime.now();
         if (now.difference(_lastProgress).inMilliseconds < 500 &&
-            done < total) {
+            done < bytesTotal) {
           return;
         }
         _lastProgress = now;
-        current = current.copyWith(bytesDone: done, bytesTotal: total);
+        current = current.copyWith(bytesDone: done, bytesTotal: bytesTotal);
         await _db.updateDownload(current);
         _changes.add(null);
+        unawaited(DownloadNotificationManager.instance.update(
+          title: entry.title,
+          doneBytes: done,
+          totalBytes: bytesTotal,
+          current: index,
+          queued: total,
+        ));
       }
 
       // Retry with backoff so a transient failure does not kill the item.
@@ -344,7 +370,7 @@ class DownloadService {
             resultPath = target.path;
           }
           break;
-        } on Object catch (error) {
+        } on Object catch (_) {
           if (token.isCancelled) {
             if (_paused.contains(id)) throw _PauseSignal();
             throw _CancelSignal();

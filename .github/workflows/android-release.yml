@@ -92,6 +92,19 @@ jobs:
               s = s.replace('<activity', '<activity android:supportsPictureInPicture="true"', 1)
           p.write_text(s)
           PY
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('android/app/src/main/AndroidManifest.xml')
+          s = p.read_text()
+          if 'com.pravera.flutter_foreground_task.service.ForegroundService' not in s:
+              service = (
+                  '    <service android:name="com.pravera.flutter_foreground_task.service.ForegroundService"\n'
+                  '        android:foregroundServiceType="dataSync"\n'
+                  '        android:exported="false" />\n'
+              )
+              s = s.replace('</application>', service + '    </application>', 1)
+          p.write_text(s)
+          PY
           grep -q 'android.permission.INTERNET' android/app/src/main/AndroidManifest.xml
           # Release lint crashes inside AGP's JavaDoc parser while it analyzes
           # webview_flutter_android's own sources (NoSuchMethodError in

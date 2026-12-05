@@ -6,6 +6,7 @@ import 'package:dio/dio.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:pub_semver/pub_semver.dart';
 
 /// Result of an update check.
 sealed class UpdateCheckResult {
@@ -26,7 +27,7 @@ class UpdateCheckFailed extends UpdateCheckResult {
   final Object error;
 }
 
-/// A newer build, as published by `check.json`.
+/// A newer build, as published by `check.json` or a GitHub release.
 class UpdateInfo {
   const UpdateInfo({
     required this.version,
@@ -43,62 +44,174 @@ class UpdateInfo {
   final List<String> changelog;
 }
 
-/// The Tuneify-shaped update check:
+/// Checks a URL for a newer build. Supports two shapes:
 ///
-/// ```json
-/// { "version": "0.2.0", "build": 2, "apkUrl": "https://...",
-///   "sha256": "...", "changelog": ["what changed"] }
-/// ```
+/// 1. The Tuneify-shaped `check.json`:
+///    `{ "version": "0.2.0", "build": 2, "apkUrl": "https://...", ... }`
+/// 2. A GitHub Releases API response for `/repos/{owner}/{repo}/releases/latest`:
+///    `{ "tag_name": "v0.2.0", "body": "...", "assets": [ { "name": "app-release.apk", "browser_download_url": "..." } ] }`
 ///
 /// Nothing here installs anything. It returns what is available and the screen
 /// asks the user, because an app that can silently replace itself is a
 /// supply-chain hole.
 class UpdateChecker {
-  UpdateChecker({required this.checkUrl, Dio? dio})
+  UpdateChecker({required this.checkUrl, Dio? dio, this.githubRepo})
       : _dio = dio ?? Dio();
 
   final String checkUrl;
+  final String? githubRepo;
   final Dio _dio;
 
   static const String defaultCheckUrl =
-      'https://raw.githubusercontent.com/maxlander2004/cleaning-/main/check.json';
+      'https://api.github.com/repos/maxlander2004/cleaning-/releases/latest';
 
   /// Returns a sealed result distinguishing no update, available update, and
   /// failure.
   Future<UpdateCheckResult> check() async {
     try {
-    if (checkUrl.trim().isEmpty) return const NoUpdate();
-    final response = await _dio.get<String>(
-      checkUrl,
-      options: Options(responseType: ResponseType.plain),
-    );
-    final text = response.data;
-    if (text == null || text.trim().isEmpty) return const NoUpdate();
+      if (checkUrl.trim().isEmpty && (githubRepo == null || githubRepo!.isEmpty)) {
+        return const NoUpdate();
+      }
+      final url = checkUrl.trim().isNotEmpty
+          ? checkUrl.trim()
+          : 'https://api.github.com/repos/$githubRepo/releases/latest';
 
-    final decoded = jsonDecode(text);
-    if (decoded is! Map) return const NoUpdate();
+      final response = await _dio.get<dynamic>(
+        url,
+        options: Options(
+          responseType: ResponseType.json,
+          headers: const {
+            'Accept': 'application/vnd.github+json',
+            'User-Agent': 'Vesper-Update-Checker',
+          },
+        ),
+      );
+      final decoded = response.data;
+      if (decoded is! Map) return const NoUpdate();
 
-    final build = (decoded['build'] as num?)?.toInt() ?? 0;
-    final version = decoded['version']?.toString() ?? '';
-    final apkUrl = decoded['apkUrl']?.toString() ?? '';
-    if (apkUrl.isEmpty) return const NoUpdate();
+      final info = await PackageInfo.fromPlatform();
+      final localVersion = info.version;
+      final localBuild = int.tryParse(info.buildNumber) ?? 0;
 
-    final info = await PackageInfo.fromPlatform();
-    final localBuild = int.tryParse(info.buildNumber) ?? 0;
-    if (build <= localBuild) return const NoUpdate();
+      // GitHub Releases shape.
+      if (decoded.containsKey('tag_name') && decoded['assets'] is List) {
+        return _fromGitHub(decoded, localVersion, localBuild);
+      }
 
-    final changelog = decoded['changelog'];
-    return UpdateAvailable(UpdateInfo(
-      version: version,
-      build: build,
-      apkUrl: apkUrl,
-      sha256: decoded['sha256']?.toString(),
-      changelog: changelog is List
-          ? changelog.map((e) => e.toString()).toList(growable: false)
-          : const <String>[],
-    ));
+      // check.json shape.
+      final build = (decoded['build'] as num?)?.toInt() ?? 0;
+      final version = decoded['version']?.toString() ?? '';
+      final apkUrl = decoded['apkUrl']?.toString() ?? '';
+      if (apkUrl.isEmpty) return const NoUpdate();
+      if (build <= localBuild && version == localVersion) {
+        // Fall back to version compare when build numbers match.
+        if (!_isNewerVersion(version, localVersion)) return const NoUpdate();
+      }
+      if (build <= localBuild && !_isNewerVersion(version, localVersion)) {
+        return const NoUpdate();
+      }
+
+      final changelog = decoded['changelog'];
+      return UpdateAvailable(UpdateInfo(
+        version: version.isEmpty ? localVersion : version,
+        build: build == 0 ? localBuild + 1 : build,
+        apkUrl: apkUrl,
+        sha256: decoded['sha256']?.toString(),
+        changelog: changelog is List
+            ? changelog.map((e) => e.toString()).toList(growable: false)
+            : const <String>[],
+      ));
     } catch (error) {
       return UpdateCheckFailed(error);
+    }
+  }
+
+  Future<UpdateCheckResult> _fromGitHub(
+    Map decoded,
+    String localVersion,
+    int localBuild,
+  ) async {
+    final tag = decoded['tag_name']?.toString() ?? '';
+    final version = tag.replaceFirst(RegExp(r'^v'), '');
+    if (version.isEmpty) return const NoUpdate();
+    if (!_isNewerVersion(version, localVersion)) return const NoUpdate();
+
+    final assets = decoded['assets'] as List;
+    String? apkUrl;
+    String? apkName;
+    for (final a in assets) {
+      if (a is! Map) continue;
+      final name = a['name']?.toString() ?? '';
+      if (!name.toLowerCase().endsWith('.apk')) continue;
+      // Prefer the universal (non-split) APK.
+      if (name == 'app-release.apk' ||
+          (!name.contains('arm') &&
+              !name.contains('x86') &&
+              !name.contains('v7a') &&
+              !name.contains('v8a'))) {
+        apkUrl = a['browser_download_url']?.toString();
+        apkName = name;
+        break;
+      }
+    }
+    if (apkUrl == null || apkUrl.isEmpty) {
+      // Fall back to first apk.
+      for (final a in assets) {
+        if (a is Map && (a['name']?.toString() ?? '').toLowerCase().endsWith('.apk')) {
+          apkUrl = a['browser_download_url']?.toString();
+          apkName = a['name']?.toString();
+          break;
+        }
+      }
+    }
+    if (apkUrl == null || apkUrl.isEmpty) return const NoUpdate();
+
+    // Try to fetch a SHA256SUMS asset for verification.
+    String? sha;
+    for (final a in assets) {
+      if (a is Map && (a['name']?.toString() ?? '').toUpperCase() == 'SHA256SUMS') {
+        try {
+          final r = await _dio.get<String>(
+            a['browser_download_url']?.toString() ?? '',
+            options: Options(responseType: ResponseType.plain),
+          );
+          final text = r.data ?? '';
+          for (final line in text.split('\n')) {
+            final parts = line.trim().split(RegExp(r'\s+'));
+            if (parts.length >= 2 && parts.last == apkName) {
+              sha = parts.first;
+            }
+          }
+        } catch (_) {}
+        break;
+      }
+    }
+
+    final body = decoded['body']?.toString() ?? '';
+    final changelog = body
+        .split('\n')
+        .map((e) => e.trim())
+        .where((e) => e.startsWith('-') || e.startsWith('*'))
+        .map((e) => e.replaceFirst(RegExp(r'^[-*]\s*'), ''))
+        .where((e) => e.isNotEmpty)
+        .toList(growable: false);
+
+    return UpdateAvailable(UpdateInfo(
+      version: version,
+      build: localBuild + 1,
+      apkUrl: apkUrl,
+      sha256: sha,
+      changelog: changelog,
+    ));
+  }
+
+  bool _isNewerVersion(String remote, String local) {
+    try {
+      final r = Version.parse(remote.split('+').first);
+      final l = Version.parse(local.split('+').first);
+      return r > l;
+    } catch (_) {
+      return remote != local && remote.compareTo(local) > 0;
     }
   }
 
@@ -109,7 +222,16 @@ class UpdateChecker {
     void Function(double progress)? onProgress,
   }) async {
     final dir = await getTemporaryDirectory();
-    final target = File(p.join(dir.path, 'synthetiq-${info.build}.apk'));
+    final target = File(p.join(dir.path, 'vesper-${info.version}.apk'));
+
+    // Clean up older cached APKs so the phone isn't left with stale files.
+    try {
+      for (final f in dir.listSync()) {
+        if (f is File && f.path.endsWith('.apk') && f.path != target.path) {
+          await f.delete();
+        }
+      }
+    } catch (_) {}
 
     await _dio.download(
       info.apkUrl,
@@ -122,7 +244,7 @@ class UpdateChecker {
     final expected = info.sha256;
     if (expected != null && expected.isNotEmpty) {
       final digest = sha256.convert(await target.readAsBytes()).toString();
-      if (digest != expected.toLowerCase()) {
+      if (digest.toLowerCase() != expected.toLowerCase()) {
         await target.delete();
         throw StateError(
           'The downloaded update did not match its published checksum and was '
