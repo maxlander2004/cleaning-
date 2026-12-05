@@ -108,9 +108,9 @@ jobs:
           # Ensure applicationId is set even if defaultConfig exists.
           if 'applicationId = "com.synthetiq.vesper_player"' not in s:
               s = s.replace('defaultConfig {', 'defaultConfig {\\n        applicationId = "com.synthetiq.vesper_player"', 1)
-          # Add an explicit release signingConfig inside the existing block.
+          # Add an explicit release signingConfig (Flutter's template has none).
           if 'create("release")' not in s and "create('release')" not in s:
-              s = s.replace('signingConfigs {', 'signingConfigs {\n        create("release") {\n            storeFile = file("${rootProject.projectDir}/../../android_debug.keystore")\n            storePassword = "android"\n            keyAlias = "androiddebugkey"\n            keyPassword = "android"\n            storeType = "pkcs12"\n        }', 1)
+              s = s.replace('buildTypes {', 'signingConfigs {\n        create("release") {\n            storeFile = file("${rootProject.projectDir}/../../android_debug.keystore")\n            storePassword = "android"\n            keyAlias = "androiddebugkey"\n            keyPassword = "android"\n            storeType = "pkcs12"\n        }\n    }\n\n    buildTypes {', 1)
           if 'signingConfig = signingConfigs.getByName("release")' not in s:
               s = s.replace('signingConfig = signingConfigs.getByName("debug")',
                             'signingConfig = signingConfigs.getByName("release")', 1)
@@ -137,7 +137,7 @@ jobs:
       - name: Build release APK
         run: |
           BUILD_NUMBER=$((10000 + GITHUB_RUN_NUMBER))
-          flutter build apk --release --build-number=$BUILD_NUMBER --build-name=0.1.40
+          flutter build apk --release --build-number=$BUILD_NUMBER --build-name=0.1.41
 
       - name: Verify APKs and build checksums
         run: |
