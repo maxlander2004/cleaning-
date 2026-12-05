@@ -168,11 +168,11 @@ class _DetailScreenState extends State<DetailScreen> {
         showSnack(context, 'No downloadable source for this episode.');
         return;
       }
-      final chosen = await _pickSource(sources);
-      if (chosen == null || !mounted) return;
       final maxBytes = (_detail?.episodes.length ?? 0) <= 1
           ? 1024 * 1024 * 1024
           : 600 * 1024 * 1024;
+      final chosen = await _bestDownloadSource(sources, maxBytes);
+      if (chosen == null || !mounted) return;
       await state.queueDownload(
         moduleId: widget.module.moduleId,
         itemId: '${widget.item.id}:${episode.id}',
@@ -191,18 +191,41 @@ class _DetailScreenState extends State<DetailScreen> {
     }
   }
 
-  StreamSource _sourceForDefault(List<StreamSource> sources) {
-    // Prefer 480p/720p sources (and the configured default) over huge ones.
+  Future<StreamSource?> _bestDownloadSource(
+    List<StreamSource> sources,
+    int maxBytes,
+  ) async {
+    if (sources.isEmpty) return null;
+    final probed = await Future.wait(
+      sources.map((source) async {
+        final probe = await _probeSource(source);
+        return (source: source, total: probe.total);
+      }),
+    );
+    // Prefer sources that fit within the allowed size; fall back to all if none fit.
+    final allowed = probed
+        .where((e) => e.total <= 0 || e.total <= maxBytes)
+        .toList(growable: false);
+    final pool = allowed.isNotEmpty ? allowed : probed;
     final target = context.read<AppState>().defaultQuality.toLowerCase();
-    for (final source in sources) {
-      if (source.quality.toLowerCase() == target) return source;
+    for (final entry in pool) {
+      if (entry.source.quality.toLowerCase() == target) return entry.source;
     }
-    for (final q in const ['480', '720']) {
-      for (final source in sources) {
-        if (source.quality.toLowerCase().contains(q)) return source;
+    for (final q in const ['480', '720', '360']) {
+      for (final entry in pool) {
+        if (entry.source.quality.toLowerCase().contains(q)) return entry.source;
       }
     }
-    return sources.first;
+    // Otherwise pick the smallest known source.
+    StreamSource? best;
+    int bestSize = -1;
+    for (final entry in pool) {
+      if (entry.total > 0 && (bestSize < 0 || entry.total < bestSize)) {
+        bestSize = entry.total;
+        best = entry.source;
+      }
+    }
+    return best ?? pool.first.source;
   }
 
   Future<void> _downloadAll() async {
@@ -221,11 +244,13 @@ class _DetailScreenState extends State<DetailScreen> {
         final maxBytes = detail.episodes.length <= 1
             ? 1024 * 1024 * 1024
             : 600 * 1024 * 1024;
+        final chosen = await _bestDownloadSource(sources, maxBytes);
+        if (chosen == null) continue;
         await state.queueDownload(
           moduleId: widget.module.moduleId,
           itemId: '${widget.item.id}:${episode.id}',
           title: '${detail.title} - ${episode.title}',
-          source: _sourceForDefault(sources),
+          source: chosen,
           poster: detail.backdrop ?? widget.item.poster,
           payload: jsonEncode(widget.item.toJson()),
           maxBytes: maxBytes,
@@ -265,11 +290,13 @@ class _DetailScreenState extends State<DetailScreen> {
         final maxBytes = detail.episodes.length <= 1
             ? 1024 * 1024 * 1024
             : 600 * 1024 * 1024;
+        final chosen = await _bestDownloadSource(sources, maxBytes);
+        if (chosen == null) continue;
         await state.queueDownload(
           moduleId: widget.module.moduleId,
           itemId: '${widget.item.id}:${episode.id}',
           title: '${detail.title} - ${episode.title}',
-          source: _sourceForDefault(sources),
+          source: chosen,
           poster: detail.backdrop ?? widget.item.poster,
           payload: jsonEncode(widget.item.toJson()),
           maxBytes: maxBytes,
