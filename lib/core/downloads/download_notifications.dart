@@ -1,7 +1,8 @@
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+
+import '../format.dart';
 
 /// Top-level task handler required by flutter_foreground_task. It does no work
 /// itself; the main isolate drives progress via [FlutterForegroundTask.updateService].
@@ -98,8 +99,8 @@ class DownloadNotificationManager {
   }) async {
     if (!_running) await start();
     final progress = totalBytes > 0
-        ? '${_fmt(doneBytes)} of ${_fmt(totalBytes)}'
-        : _fmt(doneBytes);
+        ? '${formatBytes(doneBytes)} of ${formatBytes(totalBytes)}'
+        : formatBytes(doneBytes);
     final queue = queued > 0 ? ' · $current of $queued' : '';
     try {
       await FlutterForegroundTask.updateService(
@@ -115,18 +116,5 @@ class DownloadNotificationManager {
       await FlutterForegroundTask.stopService();
     } catch (_) {}
     _running = false;
-  }
-
-  String _fmt(int bytes) {
-    if (bytes <= 0) return '0 B';
-    const units = <String>['B', 'KB', 'MB', 'GB', 'TB'];
-    var value = bytes.toDouble();
-    var unit = 0;
-    while (value >= 1024 && unit < units.length - 1) {
-      value /= 1024;
-      unit++;
-    }
-    final decimals = unit == 0 ? 0 : 1;
-    return '${value.toStringAsFixed(decimals)} ${units[unit]}';
   }
 }

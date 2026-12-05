@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -55,11 +54,10 @@ class UpdateInfo {
 /// asks the user, because an app that can silently replace itself is a
 /// supply-chain hole.
 class UpdateChecker {
-  UpdateChecker({required this.checkUrl, Dio? dio, this.githubRepo})
+  UpdateChecker({required this.checkUrl, Dio? dio})
       : _dio = dio ?? Dio();
 
   final String checkUrl;
-  final String? githubRepo;
   final Dio _dio;
 
   static const String defaultCheckUrl =
@@ -69,12 +67,8 @@ class UpdateChecker {
   /// failure.
   Future<UpdateCheckResult> check() async {
     try {
-      if (checkUrl.trim().isEmpty && (githubRepo == null || githubRepo!.isEmpty)) {
-        return const NoUpdate();
-      }
-      final url = checkUrl.trim().isNotEmpty
-          ? checkUrl.trim()
-          : 'https://api.github.com/repos/$githubRepo/releases/latest';
+      final url = checkUrl.trim();
+      if (url.isEmpty) return const NoUpdate();
 
       final response = await _dio.get<dynamic>(
         url,
@@ -103,10 +97,6 @@ class UpdateChecker {
       final version = decoded['version']?.toString() ?? '';
       final apkUrl = decoded['apkUrl']?.toString() ?? '';
       if (apkUrl.isEmpty) return const NoUpdate();
-      if (build <= localBuild && version == localVersion) {
-        // Fall back to version compare when build numbers match.
-        if (!_isNewerVersion(version, localVersion)) return const NoUpdate();
-      }
       if (build <= localBuild && !_isNewerVersion(version, localVersion)) {
         return const NoUpdate();
       }
