@@ -63,6 +63,7 @@ jobs:
               '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n'
               '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />\n'
               '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n'
+              '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n'
           )
           if 'MANAGE_EXTERNAL_STORAGE' not in s:
               marker = '<uses-permission android:name="android.permission.INTERNET" />'

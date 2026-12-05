@@ -1,10 +1,10 @@
 {
-  "version": "0.1.26",
-  "build": 26,
-  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.26/app-release.apk",
+  "version": "0.1.27",
+  "build": 27,
+  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.27/app-release.apk",
   "changelog": [
-    "Downloads now show the real total file size from the start (HEAD/Range/HLS estimate/label).",
-    "Player buffering increased and resume-from-position improved.",
-    "Speed menu now offers 0.5x..4x."
+    "Update detection now works on the public repo.",
+    "Downloads can be installed with an explicit Install button.",
+    "Android install permission added for in-app updates."
   ]
 }

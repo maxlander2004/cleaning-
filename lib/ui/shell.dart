@@ -57,7 +57,26 @@ class _ShellState extends State<Shell> {
                 final file = await UpdateChecker(checkUrl: state.updateUrl)
                     .download(info);
                 if (!context.mounted) return;
-                await OpenFile.open(file.path);
+                final install = await showDialog<bool>(
+                  context: context,
+                  builder: (context) => AlertDialog(
+                    title: const Text('Update ready'),
+                    content: Text('Downloaded ${info.version}. Install now?'),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.of(context).pop(false),
+                        child: const Text('Later'),
+                      ),
+                      FilledButton(
+                        onPressed: () => Navigator.of(context).pop(true),
+                        child: const Text('Install'),
+                      ),
+                    ],
+                  ),
+                );
+                if (install == true && context.mounted) {
+                  await OpenFile.open(file.path);
+                }
               } on Object catch (error) {
                 if (!context.mounted) return;
                 ScaffoldMessenger.of(context).showSnackBar(
