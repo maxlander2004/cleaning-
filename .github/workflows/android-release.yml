@@ -115,7 +115,10 @@ jobs:
               s = s.replace('signingConfig = signingConfigs.getByName("debug")',
                             'signingConfig = signingConfigs.getByName("release")', 1)
           p.write_text(s)
-          print(s)
+          assert 'create("release")' in s, 'release signingConfig was not inserted'
+          assert 'signingConfig = signingConfigs.getByName("release")' in s, 'release buildType not switched'
+          assert 'applicationId = "com.synthetiq.vesper_player"' in s, 'applicationId not pinned'
+          print('patched OK')
           PY
 
       - name: Install stable signing keystore
@@ -138,7 +141,7 @@ jobs:
       - name: Build release APK
         run: |
           BUILD_NUMBER=$((10000 + GITHUB_RUN_NUMBER))
-          flutter build apk --release --build-number=$BUILD_NUMBER --build-name=0.1.42
+          flutter build apk --release --build-number=$BUILD_NUMBER --build-name=0.1.43
 
       - name: Verify APKs and build checksums
         run: |
