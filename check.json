@@ -1,10 +1,10 @@
 {
-  "version": "0.1.25",
-  "build": 25,
-  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.25/app-release.apk",
+  "version": "0.1.26",
+  "build": 26,
+  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.26/app-release.apk",
   "changelog": [
-    "The Home banner now rotates through the top row: it changes to the next title every few seconds, and you can swipe it yourself.",
-    "The arrow beside a row title opens that row in full, as a grid you can scroll.",
-    "Download location is picked with the phone's own folder browser: choose a folder, confirm \"Yes, use this folder\", done. No paths to type."
+    "Downloads now show the real total file size from the start (HEAD/Range/HLS estimate/label).",
+    "Player buffering increased and resume-from-position improved.",
+    "Speed menu now offers 0.5x..4x."
   ]
 }

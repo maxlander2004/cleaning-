@@ -635,7 +635,7 @@ class _SpeedSheet extends StatelessWidget {
             const SizedBox(height: 8),
             Wrap(
               spacing: 8,
-              children: [0.25, 0.5, 1.0, 1.25, 1.5, 2.0].map((v) {
+              children: [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0].map((v) {
                 return ChoiceChip(
                   label: Text('${v}x'),
                   selected: (v - current).abs() < 0.01,
