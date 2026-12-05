@@ -471,7 +471,7 @@ class _Subtitle extends StatelessWidget {
             Text(
               '${entry.status} · ${entry.quality} · '
               '${done > 0 ? formatBytes(done) : 'starting'}'
-              '${total > 0 ? ' / ${entry.totalIsEstimate ? '~' : ''}${formatBytes(total)} - $percent%' : ' downloaded'}',
+              '${total > 0 && done <= total ? ' / ${entry.totalIsEstimate ? '~' : ''}${formatBytes(total)} - $percent%' : (total > 0 ? ' downloaded' : ' downloaded')}',
               style: const TextStyle(fontSize: 11, color: Colors.white38),
             ),
             if (speed > 0 && total > 0) ...[

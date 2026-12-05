@@ -399,9 +399,12 @@ class DownloadService {
           newTotal = current.bytesTotal;
           newEstimate = current.totalIsEstimate;
         }
-        if (newTotal > 0 && newTotal < done) {
-          // never let total drop below downloaded bytes
-          newTotal = done;
+        // Never grow the displayed total after it has been established: an
+        // estimate that keeps climbing makes the progress bar appear to never
+        // finish. Keep the first known total stable until completion.
+        if (current.bytesTotal > 0 && newTotal > current.bytesTotal) {
+          newTotal = current.bytesTotal;
+          newEstimate = current.totalIsEstimate;
         }
         var debug = current.debugLog;
         current = current.copyWith(
