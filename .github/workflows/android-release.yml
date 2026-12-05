@@ -49,17 +49,17 @@ jobs:
           p = Path('android/app/src/main/AndroidManifest.xml')
           s = p.read_text()
           extra = (
-              '    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />\\n'
-              '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />\\n'
-              '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />\\n'
-              '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\\n'
-              '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />\\n'
-              '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\\n'
-              '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\\n'
+              '    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />\n'
+              '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />\n'
+              '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />\n'
+              '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n'
+              '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />\n'
+              '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n'
+              '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n'
           )
           if 'MANAGE_EXTERNAL_STORAGE' not in s:
               marker = '<uses-permission android:name="android.permission.INTERNET" />'
-              s = s.replace(marker, marker + '\\n' + extra, 1)
+              s = s.replace(marker, marker + '\n' + extra, 1)
           if 'requestLegacyExternalStorage' not in s:
               s = s.replace('<application', '<application android:requestLegacyExternalStorage="true"', 1)
           # Safety net for in-place updates / reinstalls.
@@ -74,16 +74,16 @@ jobs:
           p.write_text(s)
           PY
           mkdir -p android/app/src/main/res/xml
-          printf '%s\\n' '<?xml version="1.0" encoding="utf-8"?>' '<network-security-config>' '    <base-config cleartextTrafficPermitted="true">' '        <trust-anchors>' '            <certificates src="system" />' '        </trust-anchors>' '    </base-config>' '</network-security-config>' > android/app/src/main/res/xml/network_security_config.xml
+          printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>' '<network-security-config>' '    <base-config cleartextTrafficPermitted="true">' '        <trust-anchors>' '            <certificates src="system" />' '        </trust-anchors>' '    </base-config>' '</network-security-config>' > android/app/src/main/res/xml/network_security_config.xml
           python3 - <<'PY'
           from pathlib import Path
           p = Path('android/app/src/main/AndroidManifest.xml')
           s = p.read_text()
           if 'com.pravera.flutter_foreground_task.service.ForegroundService' not in s:
               service = (
-                  '    <service android:name="com.pravera.flutter_foreground_task.service.ForegroundService"\\n'
-                  '        android:foregroundServiceType="dataSync"\\n'
-                  '        android:exported="false" />\\n'
+                  '    <service android:name="com.pravera.flutter_foreground_task.service.ForegroundService"\n'
+                  '        android:foregroundServiceType="dataSync"\n'
+                  '        android:exported="false" />\n'
               )
               s = s.replace('</application>', service + '    </application>', 1)
           p.write_text(s)
@@ -105,10 +105,10 @@ jobs:
               s = s.replace('namespace = "com.synthetiq.vesper_player"', 'namespace = "com.synthetiq.vesper_player"')
           if 'applicationId' not in s:
               s = s.replace('namespace = "com.synthetiq.vesper_player"',
-                            'namespace = "com.synthetiq.vesper_player"\\n    defaultConfig {\\n        applicationId = "com.synthetiq.vesper_player"\\n    }', 1)
+                            'namespace = "com.synthetiq.vesper_player"\n    defaultConfig {\n        applicationId = "com.synthetiq.vesper_player"\n    }', 1)
           # Ensure applicationId is set even if defaultConfig exists.
           if 'applicationId = "com.synthetiq.vesper_player"' not in s:
-              s = s.replace('defaultConfig {', 'defaultConfig {\\n        applicationId = "com.synthetiq.vesper_player"', 1)
+              s = s.replace('defaultConfig {', 'defaultConfig {\n        applicationId = "com.synthetiq.vesper_player"', 1)
           # Add an explicit release signingConfig (Flutter's template has none).
           if 'create("release")' not in s and "create('release')" not in s:
               s = s.replace('buildTypes {', 'signingConfigs {\n        create("release") {\n            storeFile = file("${rootProject.projectDir}/android_debug.keystore")\n            storePassword = "android"\n            keyAlias = "androiddebugkey"\n            keyPassword = "android"\n        }\n    }\n\n    buildTypes {', 1)
@@ -143,7 +143,7 @@ jobs:
         run: |
           set -o pipefail
           BUILD_NUMBER=$((10000 + GITHUB_RUN_NUMBER))
-          flutter build apk --release --build-number=$BUILD_NUMBER --build-name=0.1.49 > build.log 2>&1 || { echo 'BUILD FAILED'; tail -60 build.log; exit 1; }
+          flutter build apk --release --build-number=$BUILD_NUMBER --build-name=0.1.50 > build.log 2>&1 || { echo 'BUILD FAILED'; tail -60 build.log; exit 1; }
 
       - name: Upload build log on failure
         if: failure()
