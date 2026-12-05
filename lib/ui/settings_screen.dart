@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:open_file/open_file.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
@@ -103,10 +104,28 @@ class SettingsScreen extends StatelessWidget {
         ),
       );
       if (install == true && context.mounted) {
-        await OpenFile.open(
+        // Android 8+ requires explicit permission to install APKs.
+        final status = await Permission.requestInstallPackages.status;
+        if (!status.isGranted) {
+          final requested = await Permission.requestInstallPackages.request();
+          if (!requested.isGranted) {
+            if (context.mounted) {
+              showSnack(
+                context,
+                'Allow "Install unknown apps" for Vesper in system settings, '
+                'then try again.',
+              );
+            }
+            return;
+          }
+        }
+        final result = await OpenFile.open(
           file.path,
           type: 'application/vnd.android.package-archive',
         );
+        if (result.type != ResultType.done && context.mounted) {
+          showSnack(context, 'Could not open installer: ${result.message}');
+        }
       }
     } on Object catch (error) {
       if (!context.mounted) return;
