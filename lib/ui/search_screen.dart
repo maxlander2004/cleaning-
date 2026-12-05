@@ -15,9 +15,14 @@ import 'detail_screen.dart';
 import 'widgets.dart';
 
 class SearchScreen extends StatefulWidget {
-  const SearchScreen({super.key, this.initialQuery});
+  const SearchScreen({
+    super.key,
+    this.initialQuery,
+    this.initialSelectedPlugins,
+  });
 
   final String? initialQuery;
+  final Set<String>? initialSelectedPlugins;
 
   @override
   State<SearchScreen> createState() => _SearchScreenState();
@@ -75,7 +80,9 @@ class _SearchScreenState extends State<SearchScreen> {
     final state = context.read<AppState>();
     _selectedTypes = Set<String>.from(state.selectedSearchTypes);
     final sel = state.selectedSearchPlugins;
-    if (sel.isNotEmpty) {
+    if (widget.initialSelectedPlugins != null) {
+      _selectedPlugins = Set<String>.from(widget.initialSelectedPlugins!);
+    } else if (sel.isNotEmpty) {
       _selectedPlugins = sel;
     } else {
       _selectedPlugins = state.enabledModules.map((m) => m.moduleId).toSet();

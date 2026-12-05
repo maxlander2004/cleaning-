@@ -366,7 +366,10 @@ class DownloadService {
           .convert(utf8.encode('${entry.key}|${entry.url}'))
           .toString()
           .substring(0, 16);
-      var jobDir = Directory(p.join(root.path, jobHash));
+      // Group downloads by title under the chosen folder so a series lands in
+      // one folder (e.g. "Naruto") instead of a hash-named directory.
+      final folderName = _safeFolderName(entry.title);
+      var jobDir = Directory(p.join(root.path, folderName.isEmpty ? jobHash : folderName));
       if (!await jobDir.exists()) await jobDir.create(recursive: true);
       var target = File(p.join(jobDir.path, '$jobHash.part'));
 
@@ -480,7 +483,7 @@ class DownloadService {
                   .convert(utf8.encode('${entry.key}|${entry.url}'))
                   .toString()
                   .substring(0, 16);
-              jobDir = Directory(p.join(root.path, jobHash));
+              jobDir = Directory(p.join(root.path, _safeFolderName(entry.title).isEmpty ? jobHash : _safeFolderName(entry.title)));
               if (!await jobDir.exists()) await jobDir.create(recursive: true);
               target = File(p.join(jobDir.path, '$jobHash.part'));
               attempt = 0;
@@ -994,6 +997,18 @@ class DownloadService {
   static int _maxBytesFor(DownloadEntry entry) {
     final isEpisode = entry.key.split(':').length >= 3;
     return isEpisode ? 600 * 1024 * 1024 : 1024 * 1024 * 1024;
+  }
+
+  static String _safeFolderName(String title) {
+    // Use the part before " - " so episodes of one series share a folder.
+    final base = title.split(' - ').first.trim();
+    final cleaned = base
+        .replaceAll(RegExp(r'[^A-Za-z0-9._ -]'), '_')
+        .replaceAll(RegExp(r'\s+'), '_')
+        .replaceAll(RegExp(r'_+'), '_')
+        .trim();
+    if (cleaned.isEmpty || cleaned == '_' || cleaned == '.') return '';
+    return cleaned;
   }
 
   static String _formatBytes(int bytes) {

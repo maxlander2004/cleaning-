@@ -14,6 +14,7 @@ import 'detail_screen.dart';
 import 'player_screen.dart';
 import 'floating_plugin_switcher.dart';
 import 'section_screen.dart';
+import 'search_screen.dart';
 import 'settings_screen.dart';
 import 'widgets.dart';
 
@@ -444,7 +445,18 @@ class _HeroCarouselState extends State<_HeroCarousel> {
             left: 16,
             child: IconButton(
               icon: const Icon(Icons.search, color: Colors.white),
-              onPressed: () {},
+              onPressed: () {
+                final activeId = context.read<PluginManager>().active?.id;
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => SearchScreen(
+                      initialSelectedPlugins: activeId == null
+                          ? null
+                          : <String>{activeId},
+                    ),
+                  ),
+                );
+              },
             ),
           ),
           const Positioned(
