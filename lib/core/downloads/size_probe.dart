@@ -71,6 +71,51 @@ Map<String, String> mergedDownloadHeaders(Map<String, String> pluginHeaders, Str
   return result;
 }
 
+String _decodeHtmlEntities(String value) => value
+    .replaceAll('&amp;', '&')
+    .replaceAll('&#38;', '&')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>');
+
+/// Finds a playable media URL inside an HTML page.
+///
+/// Some hosts answer a download with their player/embed page instead of the
+/// file. That page usually still names the real stream in a player config, a
+/// `<source>`/`<video>` tag, a bare `.m3u8`/`.mp4` URL, or a JS redirect.
+/// Returns null when the page really is just an error page.
+String? extractMediaUrlFromHtml(String html) {
+  if (html.trim().isEmpty) return null;
+  // JSON escapes slashes; match against the unescaped form.
+  final text = html.replaceAll(r'\/', '/');
+  final patterns = <RegExp>[
+    RegExp(
+      r'''(?:file|src|url|source|videoUrl|playUrl|hls)\s*[:=]\s*["']([^"']+\.(?:m3u8|mp4)[^"']*)["']''',
+      caseSensitive: false,
+    ),
+    RegExp(r'''<source[^>]+src=["']([^"']+)["']''', caseSensitive: false),
+    RegExp(r'''<video[^>]+src=["']([^"']+)["']''', caseSensitive: false),
+    RegExp(r'''(https?://[^"'\s<>]+?\.m3u8[^"'\s<>]*)'''),
+    RegExp(r'''(https?://[^"'\s<>]+?\.mp4[^"'\s<>]*)'''),
+    RegExp(
+      r'''(?:location\.href|location\.replace\s*\(|location\s*=)\s*["']([^"']+)["']''',
+      caseSensitive: false,
+    ),
+  ];
+  for (final pattern in patterns) {
+    final match = pattern.firstMatch(text);
+    if (match == null) continue;
+    var value = _decodeHtmlEntities(match.group(1)!.trim());
+    if (value.isEmpty) continue;
+    if (value.startsWith('//')) value = 'https:$value';
+    if (value.startsWith('http://') || value.startsWith('https://')) {
+      return value;
+    }
+  }
+  return null;
+}
+
 String _resolve(String base, String reference) {
   if (reference.startsWith('http://') || reference.startsWith('https://')) {
     return reference;

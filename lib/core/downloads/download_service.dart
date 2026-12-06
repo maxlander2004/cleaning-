@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
@@ -25,6 +26,15 @@ class DownloadException implements Exception {
 class _PauseSignal implements Exception {}
 
 class _CancelSignal implements Exception {}
+
+/// Raised when a URL answers with an HTML player page that names the real
+/// media file; [_run] follows that file and retries.
+class _MediaPageSignal implements Exception {
+  _MediaPageSignal({required this.mediaUrl, required this.pageUrl});
+
+  final String mediaUrl;
+  final String pageUrl;
+}
 
 /// Label for a download row: the real quality, plus what was asked for when
 /// the stream could not provide it exactly.
@@ -557,6 +567,7 @@ class DownloadService {
       // Retry with backoff so a transient failure does not kill the item.
       // Paused or canceled downloads are not retried.
       var attempt = 0;
+      var pageHops = 0;
       const maxAttempts = 6;
       String? resultPath;
       while (true) {
@@ -593,6 +604,48 @@ class DownloadService {
             resultPath = target.path;
           }
           break;
+        } on _MediaPageSignal catch (signal) {
+          pageHops++;
+          if (pageHops > 3) {
+            throw DownloadException(
+              'That source kept opening a web page instead of a media file. '
+              'Try another source for this episode.',
+            );
+          }
+          final playable = signal.mediaUrl;
+          final looksHls = playable.toLowerCase().contains('m3u8');
+          final pageHeaders = Map<String, String>.from(entry.headers);
+          pageHeaders.putIfAbsent('Referer', () => signal.pageUrl);
+          entry = entry.copyWith(
+            url: playable,
+            kind: looksHls ? 'hls' : 'file',
+            headers: pageHeaders,
+          );
+          current = current.copyWith(
+            url: playable,
+            kind: looksHls ? 'hls' : 'file',
+            headers: pageHeaders,
+            bytesDone: 0,
+            error: '',
+            debugLog:
+                '${current.debugLog ?? ''}\nFollowed player page to: $playable',
+          );
+          await _db.updateDownload(current);
+          _changes.add(null);
+          jobHash = sha256
+              .convert(utf8.encode('${entry.key}|${entry.url}'))
+              .toString()
+              .substring(0, 16);
+          jobDir = Directory(p.join(
+            root.path,
+            _safeFolderName(entry.title).isEmpty
+                ? jobHash
+                : _safeFolderName(entry.title),
+          ));
+          if (!await jobDir.exists()) await jobDir.create(recursive: true);
+          target = File(p.join(jobDir.path, '$jobHash.part'));
+          attempt = 0;
+          continue;
         } on Object catch (error) {
           if (token.isCancelled) {
             if (_paused.contains(id)) throw _PauseSignal();
@@ -703,12 +756,22 @@ class DownloadService {
       options: Options(
         responseType: ResponseType.stream,
         headers: requestHeaders,
-        validateStatus: (status) =>
-            status != null &&
-            (status == 200 || status == 201 || status == 206 || status == 416),
+        validateStatus: (status) => status != null && status < 500,
       ),
     );
 
+    final statusCode = response.statusCode ?? 0;
+    if (statusCode == 401 || statusCode == 403) {
+      throw DownloadException(
+        'Server refused the download ($statusCode). The link may have expired '
+        'or the host expects a different referer.',
+      );
+    }
+    if (statusCode == 404 || statusCode == 410) {
+      throw DownloadException(
+        'Link expired ($statusCode). Reopen the episode and download it again.',
+      );
+    }
     final body = response.data;
     if (response.statusCode == 416) {
       // Range not satisfiable: verify size and complete or fail.
@@ -725,7 +788,20 @@ class DownloadService {
     if (body == null) throw DownloadException('Empty response body.');
     final ct = response.headers.value('content-type') ?? '';
     if (ct.toLowerCase().contains('text/html')) {
-      throw DownloadException('Server returned an HTML page instead of media.');
+      // A player page can still point at the real stream; follow it instead of
+      // giving up on the download.
+      final page = await _readBodyText(body);
+      final media = extractMediaUrlFromHtml(page);
+      if (media != null && media.isNotEmpty) {
+        throw _MediaPageSignal(
+          mediaUrl: _resolve(entry.url, media),
+          pageUrl: response.realUri?.toString() ?? entry.url,
+        );
+      }
+      throw DownloadException(
+        'Server returned an HTML page instead of media. The plugin opened a web '
+        'page, not a video file; try another source or update the plugin.',
+      );
     }
 
     final newMeta = response.headers.value('etag') ??
@@ -795,6 +871,27 @@ class DownloadService {
     final fetchedMaster = await _fetchText(entry.url, headers, token);
     var playlistUrl = fetchedMaster.url;
     var text = fetchedMaster.text;
+
+    // Some hosts answer with their player page; the playlist is named inside.
+    if (!text.contains('#EXTM3U')) {
+      final media = extractMediaUrlFromHtml(text);
+      if (media != null) {
+        final followUrl = _resolve(playlistUrl, media);
+        if (followUrl != entry.url) {
+          final followHeaders = Map<String, String>.from(headers);
+          followHeaders.putIfAbsent('Referer', () => fetchedMaster.url);
+          final followed = await _fetchText(followUrl, followHeaders, token);
+          playlistUrl = followed.url;
+          text = followed.text;
+        }
+      }
+    }
+    if (!text.contains('#EXTM3U')) {
+      throw DownloadException(
+        'That link opened a web page, not a video playlist. Try another '
+        'source for this episode.',
+      );
+    }
 
     // Size estimate from master BANDWIDTH if available.
     final entryId = entry.id;
@@ -1030,6 +1127,22 @@ class DownloadService {
     await sink.close();
   }
 
+  /// Reads at most [maxBytes] of a response body as text so an HTML player
+  /// page can be inspected without buffering a whole movie.
+  Future<String> _readBodyText(
+    ResponseBody body, {
+    int maxBytes = 512 * 1024,
+  }) async {
+    final buffer = BytesBuilder(copy: false);
+    var read = 0;
+    await for (final chunk in body.stream) {
+      buffer.add(chunk);
+      read += chunk.length;
+      if (read >= maxBytes) break;
+    }
+    return utf8.decode(buffer.takeBytes(), allowMalformed: true);
+  }
+
   Future<({String text, String url})> _fetchText(
     String url,
     Map<String, String> headers,
@@ -1098,7 +1211,10 @@ class DownloadService {
     return text.contains('404') ||
         text.contains('410') ||
         text.contains('expired') ||
-        text.contains('range not satisfiable');
+        text.contains('range not satisfiable') ||
+        // A page or a refusal usually means the signed link went stale.
+        text.contains('html page') ||
+        text.contains('refused the download');
   }
 
   Future<DownloadEntry?> _refreshEntry(DownloadEntry entry) async {

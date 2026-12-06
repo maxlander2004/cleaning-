@@ -34,6 +34,27 @@ seg2.ts
     expect(total, 5000000);
   });
 
+  test('extractMediaUrlFromHtml finds the real stream in a player page', () {
+    expect(
+      extractMediaUrlFromHtml(
+        '<script>jwplayer("v").setup({file:"https:\\/\\/cdn.example.com\\/hls\\/master.m3u8",});</script>',
+      ),
+      'https://cdn.example.com/hls/master.m3u8',
+    );
+    expect(
+      extractMediaUrlFromHtml(
+        '<video controls><source src="https://cdn.example.com/movie.mp4?token=1&amp;x=2"></video>',
+      ),
+      'https://cdn.example.com/movie.mp4?token=1&x=2',
+    );
+    expect(
+      extractMediaUrlFromHtml(
+        '<html><body><h1>403 Forbidden</h1></body></html>',
+      ),
+      isNull,
+    );
+  });
+
   test('formatBytes', () {
     expect(formatBytes(0), '0 B');
     expect(formatBytes(1500000000), '1.4 GB');
