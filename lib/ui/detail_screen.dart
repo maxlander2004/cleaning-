@@ -243,109 +243,101 @@ class _DetailScreenState extends State<DetailScreen> {
     return best ?? pool.first.source;
   }
 
-  Future<void> _downloadAll() async {
-    final detail = _detail;
-    final state = context.read<AppState>();
-    if (detail == null || detail.episodes.isEmpty) return;
-    if (!await state.ensureDownloadLocation(context) || !mounted) return;
-
-    setState(() => _busy = true);
-    var queued = 0;
-    try {
-      final runtime = await state.runtimeFor(widget.module);
-      String? targetQuality;
-      for (final episode in detail.episodes) {
-        final sources = await runtime.sources(widget.item, episode: episode);
-        if (sources.isEmpty) continue;
-        StreamSource? chosen;
-        if (targetQuality == null) {
-          if (!mounted) break;
-          setState(() => _busy = false);
-          chosen = await _pickSource(sources);
-          if (!mounted) return;
-          setState(() => _busy = true);
-          if (chosen == null) break;
-          targetQuality = chosen.quality;
-        } else {
-          chosen = sources.cast<StreamSource?>().firstWhere(
-            (s) => s != null &&
-                s.quality.toLowerCase() == targetQuality!.toLowerCase(),
-            orElse: () => null,
-          );
-          if (chosen == null) {
-            if (!mounted) break;
-            setState(() => _busy = false);
-            chosen = await _pickSource(sources);
-            if (!mounted) return;
-            setState(() => _busy = true);
-            if (chosen == null) continue;
-          }
-        }
-        await state.queueDownload(
-          moduleId: widget.module.moduleId,
-          itemId: '${widget.item.id}:${episode.id}',
-          title: '${detail.title} - ${episode.title}',
-          source: chosen,
-          poster: detail.backdrop ?? widget.item.poster,
-          payload: jsonEncode(widget.item.toJson()),
-        );
-        queued++;
-      }
-      if (!mounted) return;
-      setState(() => _busy = false);
-      showSnack(
-        context,
-        queued == 0
-            ? 'No episode had a downloadable source.'
-            : 'Queued $queued episodes. Watch progress in Downloads.',
+  Future<void> _downloadAll() => _downloadBulk(
+        List<int>.generate(_detail?.episodes.length ?? 0, (i) => i),
       );
-    } on Object catch (error) {
-      if (!mounted) return;
-      setState(() => _busy = false);
-      showSnack(context, error.toString());
+
+  Future<void> _downloadSelected() =>
+      _downloadBulk(_selectedEpisodes.toList()..sort());
+
+  /// Prefer a source whose label already matches [quality]; otherwise prefer
+  /// an HLS source, whose master playlist can serve the requested rendition.
+  StreamSource _sourceForQuality(List<StreamSource> sources, String quality) {
+    final target = quality.toLowerCase();
+    if (target != 'auto' && target != 'best') {
+      for (final source in sources) {
+        if (source.quality.toLowerCase() == target) return source;
+      }
+      for (final source in sources) {
+        if (source.quality.toLowerCase().contains(target)) return source;
+      }
     }
+    for (final source in sources) {
+      if (source.isHls) return source;
+    }
+    return sources.first;
   }
 
-  Future<void> _downloadSelected() async {
+  /// One quality choice for the whole batch, so 200 episodes do not prompt
+  /// 200 times.
+  Future<String?> _chooseBulkQuality(int count) async {
+    final preset = context.read<AppState>().defaultQuality;
+    const choices = <String>['320', '480', '720', '1080', 'auto'];
+    return showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 2),
+              child: Text(
+                'Download quality',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: Text(
+                'One choice for all $count episodes. Episodes without that '
+                'quality use the closest available.',
+                style: const TextStyle(color: Colors.white54, fontSize: 12.5),
+              ),
+            ),
+            const SizedBox(height: 4),
+            for (final q in choices)
+              ListTile(
+                title: Text(q == 'auto' ? 'Best available' : '${q}p'),
+                subtitle: q == preset ? const Text('Default') : null,
+                trailing: q == preset
+                    ? const Icon(Icons.check, color: Color(0xFF4C8DFF))
+                    : null,
+                onTap: () => Navigator.of(context).pop(q),
+              ),
+            const SizedBox(height: 6),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _downloadBulk(List<int> indices) async {
     final detail = _detail;
     final state = context.read<AppState>();
-    if (detail == null || _selectedEpisodes.isEmpty) return;
+    if (detail == null || indices.isEmpty) return;
     if (!await state.ensureDownloadLocation(context) || !mounted) return;
+
+    final quality = await _chooseBulkQuality(indices.length);
+    if (quality == null || !mounted) return;
+    await state.setSetting('defaultQuality', quality);
+    if (!mounted) return;
 
     setState(() => _busy = true);
     var queued = 0;
+    var skipped = 0;
     try {
       final runtime = await state.runtimeFor(widget.module);
-      String? targetQuality;
-      for (final index in _selectedEpisodes) {
+      for (final index in indices) {
         if (index < 0 || index >= detail.episodes.length) continue;
         final episode = detail.episodes[index];
         final sources = await runtime.sources(widget.item, episode: episode);
-        if (sources.isEmpty) continue;
-        StreamSource? chosen;
-        if (targetQuality == null) {
-          if (!mounted) break;
-          setState(() => _busy = false);
-          chosen = await _pickSource(sources);
-          if (!mounted) return;
-          setState(() => _busy = true);
-          if (chosen == null) break;
-          targetQuality = chosen.quality;
-        } else {
-          chosen = sources.cast<StreamSource?>().firstWhere(
-            (s) => s != null &&
-                s.quality.toLowerCase() == targetQuality!.toLowerCase(),
-            orElse: () => null,
-          );
-          if (chosen == null) {
-            if (!mounted) break;
-            setState(() => _busy = false);
-            chosen = await _pickSource(sources);
-            if (!mounted) return;
-            setState(() => _busy = true);
-            if (chosen == null) continue;
-          }
+        if (sources.isEmpty) {
+          skipped++;
+          continue;
         }
+        final chosen = _sourceForQuality(sources, quality);
         await state.queueDownload(
           moduleId: widget.module.moduleId,
           itemId: '${widget.item.id}:${episode.id}',
@@ -353,6 +345,7 @@ class _DetailScreenState extends State<DetailScreen> {
           source: chosen,
           poster: detail.backdrop ?? widget.item.poster,
           payload: jsonEncode(widget.item.toJson()),
+          quality: quality,
         );
         queued++;
       }
@@ -362,11 +355,13 @@ class _DetailScreenState extends State<DetailScreen> {
         _selectedEpisodes.clear();
         _selectionMode = false;
       });
+      final label = quality == 'auto' ? 'best available' : '${quality}p';
       showSnack(
         context,
         queued == 0
-            ? 'No selected episode had a downloadable source.'
-            : 'Queued $queued episodes. Watch progress in Downloads.',
+            ? 'No episode had a downloadable source.'
+            : 'Queued $queued episodes at $label.'
+                '${skipped > 0 ? ' $skipped had no source.' : ''}',
       );
     } on Object catch (error) {
       if (!mounted) return;

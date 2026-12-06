@@ -247,7 +247,7 @@ class SettingsScreen extends StatelessWidget {
             subtitle: Text('Used for bulk downloads: ${state.defaultQuality}'),
             trailing: const Icon(Icons.tune),
             onTap: () async {
-              const choices = ['480', '720', '1080', 'auto'];
+              const choices = ['320', '480', '720', '1080', 'auto'];
               final picked = await showDialog<String>(
                 context: context,
                 builder: (context) => SimpleDialog(

@@ -78,9 +78,29 @@ String _resolve(String base, String reference) {
   return Uri.parse(base).resolve(reference).toString();
 }
 
-String? _pickVariant(String master, String quality) {
+/// One rendition listed in an HLS master playlist.
+class HlsVariant {
+  const HlsVariant({
+    required this.bandwidth,
+    required this.height,
+    required this.uri,
+  });
+
+  final int bandwidth;
+  final int height;
+  final String uri;
+
+  /// Human label for the rendition, e.g. `720p`.
+  String get qualityLabel {
+    if (height > 0) return '${height}p';
+    if (bandwidth > 0) return '${(bandwidth / 1000).round()}kbps';
+    return 'auto';
+  }
+}
+
+List<HlsVariant> parseHlsVariants(String master) {
   final lines = master.split('\n');
-  final variants = <({int bandwidth, int height, String uri})>[];
+  final variants = <HlsVariant>[];
   for (var i = 0; i < lines.length; i++) {
     final line = lines[i].trim();
     if (!line.startsWith('#EXT-X-STREAM-INF')) continue;
@@ -91,29 +111,49 @@ String? _pickVariant(String master, String quality) {
     for (var j = i + 1; j < lines.length; j++) {
       final candidate = lines[j].trim();
       if (candidate.isEmpty || candidate.startsWith('#')) continue;
-      variants.add((bandwidth: bandwidth, height: height, uri: candidate));
+      variants.add(HlsVariant(
+        bandwidth: bandwidth,
+        height: height,
+        uri: candidate,
+      ));
       break;
     }
   }
+  return variants;
+}
+
+/// Pick the rendition closest to [quality] without going above it whenever a
+/// rendition at or below the target exists. This makes a 320p request really
+/// download 320p (or the next lower rendition), never a 720p stream.
+HlsVariant? pickHlsVariant(String master, String quality) {
+  final variants = parseHlsVariants(master);
   if (variants.isEmpty) return null;
   final q = quality.toLowerCase();
   if (q == 'best' || q == 'auto' || q.isEmpty) {
     variants.sort((a, b) => b.bandwidth.compareTo(a.bandwidth));
-    return variants.first.uri;
+    return variants.first;
   }
   final target = int.tryParse(q.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
   if (target <= 0) {
     variants.sort((a, b) => b.bandwidth.compareTo(a.bandwidth));
-    return variants.first.uri;
+    return variants.first;
   }
-  variants.sort((a, b) {
-    final da = (a.height == 0 ? a.bandwidth : (a.height - target).abs());
-    final db = (b.height == 0 ? b.bandwidth : (b.height - target).abs());
-    if (da != db) return da.compareTo(db);
-    return b.bandwidth.compareTo(a.bandwidth);
-  });
-  return variants.first.uri;
+  final sized = variants.where((v) => v.height > 0).toList();
+  if (sized.isEmpty) {
+    variants.sort((a, b) => b.bandwidth.compareTo(a.bandwidth));
+    return variants.first;
+  }
+  final atOrBelow = sized.where((v) => v.height <= target).toList()
+    ..sort((a, b) => b.height.compareTo(a.height));
+  if (atOrBelow.isNotEmpty) return atOrBelow.first;
+  // Nothing at or below the target: take the smallest rendition available so
+  // the download is as close to the request as the stream allows.
+  sized.sort((a, b) => a.height.compareTo(b.height));
+  return sized.first;
 }
+
+String? _pickVariant(String master, String quality) =>
+    pickHlsVariant(master, quality)?.uri;
 
 /// Pure computation of an HLS size estimate from already-fetched playlist text.
 int? estimateHlsSizeFromText({

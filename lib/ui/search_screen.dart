@@ -623,7 +623,7 @@ class _SearchScreenState extends State<SearchScreen> {
       if (_history.isEmpty) {
         return const EmptyState(
           icon: Icons.search,
-          title: 'Search',
+          title: 'Find something to watch',
           body: 'Type at least 2 characters to search your installed plugins.',
         );
       }

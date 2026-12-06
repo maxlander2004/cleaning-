@@ -26,6 +26,18 @@ class _PauseSignal implements Exception {}
 
 class _CancelSignal implements Exception {}
 
+/// Label for a download row: the real quality, plus what was asked for when
+/// the stream could not provide it exactly.
+String qualityLabel({required String requested, required String actual}) {
+  final r = requested.trim().toLowerCase();
+  final a = actual.trim().toLowerCase();
+  if (r.isEmpty || r == 'auto' || r == 'best' || a.isEmpty) return actual.isEmpty ? requested : actual;
+  final rNum = r.replaceAll(RegExp(r'[^0-9]'), '');
+  final aNum = a.replaceAll(RegExp(r'[^0-9]'), '');
+  if (rNum.isNotEmpty && rNum == aNum) return actual;
+  return '$actual · $requested requested';
+}
+
 /// A queued download request carrying state values from [AppState].
 class DownloadRequest {
   const DownloadRequest({
@@ -82,6 +94,7 @@ class DownloadService {
 
   bool _running = false;
   int _lastHlsEstimate = 0;
+  HlsVariant? _lastPickedVariant;
 
   Stream<void> get changes => _changes.stream;
 
@@ -128,9 +141,15 @@ class DownloadService {
     );
     var bytesTotal = probe.total;
     var totalIsEstimate = probe.isEstimate;
-    final quality = request.quality != 'auto' && request.quality.isNotEmpty
-        ? request.quality
-        : source.quality;
+    final requestedQuality =
+        request.quality.trim().isEmpty ? 'auto' : request.quality.trim();
+    // For a direct file the source label is the real quality; for HLS the
+    // rendition is resolved from the master playlist while downloading.
+    final quality = isHls
+        ? requestedQuality
+        : (source.quality.trim().isNotEmpty
+            ? source.quality.trim()
+            : requestedQuality);
 
     final id = await _db.enqueueDownload(DownloadEntry(
       key: request.itemKey,
@@ -420,6 +439,17 @@ class DownloadService {
         try {
           if (entry.kind == 'hls') {
             resultPath = await _downloadHls(entry, jobDir, token, progress);
+            final picked = _lastPickedVariant;
+            if (picked != null) {
+              current = current.copyWith(
+                quality: qualityLabel(
+                  requested: entry.quality,
+                  actual: picked.qualityLabel,
+                ),
+              );
+              await _db.updateDownload(current);
+              _changes.add(null);
+            }
             if (_lastHlsEstimate > 0) {
               current = current.copyWith(
                 debugLog: '${current.debugLog ?? ''}\nFinal total: $_lastHlsEstimate (HLS estimate)',
@@ -642,16 +672,12 @@ class DownloadService {
 
     // Size estimate from master BANDWIDTH if available.
     int? bandwidth;
+    _lastPickedVariant = null;
     if (text.contains('#EXT-X-STREAM-INF')) {
-      final variantUri = _pickVariant(text, entry.quality);
-      // find bandwidth for chosen variant
-      for (final line in text.split('\n')) {
-        if (!line.startsWith('#EXT-X-STREAM-INF')) continue;
-        if (variantUri != null && line.contains(variantUri)) {
-          final m = RegExp(r'BANDWIDTH=(\d+)').firstMatch(line);
-          bandwidth = int.tryParse(m?.group(1) ?? '');
-        }
-      }
+      final variant = pickHlsVariant(text, entry.quality);
+      _lastPickedVariant = variant;
+      bandwidth = variant?.bandwidth;
+      final variantUri = variant?.uri;
       if (variantUri != null) {
         playlistUrl = _resolve(playlistUrl, variantUri);
         final fetchedVariant = await _fetchText(playlistUrl, headers, token);
@@ -899,44 +925,6 @@ class DownloadService {
     if (status == 410) throw DownloadException('Link expired (410).');
     final finalUrl = response.realUri?.toString() ?? url;
     return (text: response.data ?? '', url: finalUrl);
-  }
-
-  /// Pick the variant closest to the requested quality. Supports best/auto.
-  String? _pickVariant(String master, String quality) {
-    final lines = master.split('\n');
-    final variants = <({int bandwidth, int height, String uri})>[];
-    for (var i = 0; i < lines.length; i++) {
-      final line = lines[i].trim();
-      if (!line.startsWith('#EXT-X-STREAM-INF')) continue;
-      final bwMatch = RegExp(r'BANDWIDTH=(\d+)').firstMatch(line);
-      final resMatch = RegExp(r'RESOLUTION=(\d+)x(\d+)').firstMatch(line);
-      final bandwidth = int.tryParse(bwMatch?.group(1) ?? '') ?? 0;
-      final height = int.tryParse(resMatch?.group(2) ?? '') ?? 0;
-      for (var j = i + 1; j < lines.length; j++) {
-        final candidate = lines[j].trim();
-        if (candidate.isEmpty || candidate.startsWith('#')) continue;
-        variants.add((bandwidth: bandwidth, height: height, uri: candidate));
-        break;
-      }
-    }
-    if (variants.isEmpty) return null;
-    final q = quality.toLowerCase();
-    if (q == 'best' || q == 'auto' || q.isEmpty) {
-      variants.sort((a, b) => b.bandwidth.compareTo(a.bandwidth));
-      return variants.first.uri;
-    }
-    final target = int.tryParse(q.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
-    if (target <= 0) {
-      variants.sort((a, b) => b.bandwidth.compareTo(a.bandwidth));
-      return variants.first.uri;
-    }
-    variants.sort((a, b) {
-      final da = (a.height == 0 ? a.bandwidth : (a.height - target).abs());
-      final db = (b.height == 0 ? b.bandwidth : (b.height - target).abs());
-      if (da != db) return da.compareTo(db);
-      return b.bandwidth.compareTo(a.bandwidth);
-    });
-    return variants.first.uri;
   }
 
   String _resolve(String base, String reference) {

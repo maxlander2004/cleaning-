@@ -285,6 +285,7 @@ class AppState extends ChangeNotifier {
     required StreamSource source,
     String? poster,
     String? payload,
+    String? quality,
   }) =>
       downloads.enqueue(
         DownloadRequest(
@@ -293,7 +294,7 @@ class AppState extends ChangeNotifier {
           title: title,
           source: source,
           directory: downloadDir,
-          quality: defaultQuality,
+          quality: quality ?? defaultQuality,
           wifiOnly: wifiOnly,
           poster: poster,
           payload: payload ?? '{}',
