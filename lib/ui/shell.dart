@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:open_file/open_file.dart';
 import 'package:provider/provider.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
@@ -10,7 +9,6 @@ import 'search_screen.dart';
 import 'downloads_screen.dart';
 import 'home_screen.dart';
 import 'library_screen.dart';
-import 'modules_screen.dart';
 import 'settings_screen.dart';
 
 class Shell extends StatefulWidget {
@@ -34,6 +32,19 @@ class _ShellState extends State<Shell> {
   Future<void> _checkUpdate() async {
     final controller = context.read<UpdateController>();
     await controller.check();
+    if (!mounted) return;
+    if (controller.state == UpdateState.available) {
+      _showUpdateSheet(controller);
+    }
+  }
+
+  void _showUpdateSheet(UpdateController controller) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => UpdateSheet(controller: controller),
+    );
   }
 
 
@@ -70,14 +81,6 @@ class _ShellState extends State<Shell> {
           style: const TextStyle(fontWeight: FontWeight.w700, letterSpacing: -0.3),
         ),
         actions: [
-          if (state.pendingUpdate != null)
-            IconButton(
-              tooltip: 'Update available',
-              icon: const Icon(Icons.system_update_alt),
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const SettingsScreen()),
-              ),
-            ),
           // The Downloads tab has no header of its own, so its single overflow
           // menu lives here.
           if (_index == 3)
@@ -147,10 +150,19 @@ class _ShellState extends State<Shell> {
             label: 'Downloads',
           ),
           NavigationDestination(
-            icon: (update.state == UpdateState.downloading ||
-                    update.state == UpdateState.ready)
-                ? Badge(child: const Icon(Icons.settings_outlined))
-                : const Icon(Icons.settings_outlined),
+            icon: update.state == UpdateState.downloading
+                ? Badge(
+                    label: const SizedBox(
+                      width: 8,
+                      height: 8,
+                      child: CircularProgressIndicator(strokeWidth: 1.5),
+                    ),
+                    child: const Icon(Icons.settings_outlined),
+                  )
+                : (update.state == UpdateState.available ||
+                        update.state == UpdateState.ready)
+                    ? Badge(child: const Icon(Icons.settings_outlined))
+                    : const Icon(Icons.settings_outlined),
             selectedIcon: const Icon(Icons.settings),
             label: 'Settings',
           ),

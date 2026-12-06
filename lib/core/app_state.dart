@@ -617,6 +617,10 @@ class AppState extends ChangeNotifier {
   bool get downloadBadges =>
       kDownloadBadges && settings['downloads.badges'] != '0';
 
+  /// Live update download indicator.
+  bool get updateIndicator =>
+      kUpdateIndicator && settings['update.indicator'] != '0';
+
   bool get advancedSearch => settings['search.advanced'] != '0';
   bool get searchSuggestions => settings['search.suggestions'] != '0';
 

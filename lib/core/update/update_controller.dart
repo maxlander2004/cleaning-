@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'update_checker.dart';
@@ -20,6 +21,34 @@ enum UpdateState {
   installing,
   failed,
   cancelled,
+}
+
+UpdateController? _activeUpdateController;
+
+@pragma('vm:entry-point')
+void updateTaskCallback() {
+  FlutterForegroundTask.setTaskHandler(_UpdateTaskHandler());
+}
+
+class _UpdateTaskHandler extends TaskHandler {
+  @override
+  Future<void> onStart(DateTime timestamp, TaskStarter starter) async {}
+  @override
+  void onRepeatEvent(DateTime timestamp) {}
+  @override
+  Future<void> onDestroy(DateTime timestamp) async {}
+  @override
+  void onReceiveData(Object data) {}
+  @override
+  void onNotificationButtonPressed(String id) {
+    if (id == 'cancel') {
+      _activeUpdateController?.cancel();
+    }
+  }
+  @override
+  void onNotificationPressed() {}
+  @override
+  void onNotificationDismissed() {}
 }
 
 class UpdateController extends ChangeNotifier {
@@ -151,6 +180,50 @@ class UpdateController extends ChangeNotifier {
 
   Future<void> download() async {
     if (info == null) return;
+    _activeUpdateController = this;
+    // notification permission
+    try {
+      if (Platform.isAndroid) {
+        final perm = await FlutterForegroundTask.checkNotificationPermission();
+        if (perm != NotificationPermission.granted) {
+          await FlutterForegroundTask.requestNotificationPermission();
+        }
+      }
+    } catch (_) {}
+    // init service
+    try {
+      FlutterForegroundTask.init(
+        androidNotificationOptions: AndroidNotificationOptions(
+          channelId: 'vesper_updates',
+          channelName: 'Updates',
+          channelDescription: 'Shows update download progress.',
+          channelImportance: NotificationChannelImportance.LOW,
+          priority: NotificationPriority.LOW,
+          playSound: false,
+          enableVibration: false,
+          onlyAlertOnce: true,
+        ),
+        iosNotificationOptions: const IOSNotificationOptions(
+          showNotification: false,
+          playSound: false,
+        ),
+        foregroundTaskOptions: ForegroundTaskOptions(
+          eventAction: ForegroundTaskEventAction.nothing(),
+          autoRunOnBoot: false,
+          autoRunOnMyPackageReplaced: false,
+          allowWakeLock: false,
+          allowWifiLock: false,
+        ),
+      );
+      if (!await FlutterForegroundTask.isRunningService) {
+        await FlutterForegroundTask.startService(
+          serviceId: 9002,
+          notificationTitle: 'Downloading update',
+          notificationText: 'Starting…',
+          callback: updateTaskCallback,
+        );
+      }
+    } catch (_) {}
     // free space check: need ~2x apk size
     if (totalBytes > 0) {
       try {
@@ -215,18 +288,37 @@ class UpdateController extends ChangeNotifier {
               eta = Duration(seconds: (remaining / speed).round());
             }
             _throttledNotify();
+            // notification update (best effort, throttled by _throttledNotify cadence)
+            try {
+              final pct = totalBytes > 0
+                  ? (cumulative / totalBytes * 100).round()
+                  : 0;
+              unawaited(FlutterForegroundTask.updateService(
+                notificationTitle: totalBytes > 0
+                    ? 'Downloading update $pct%'
+                    : 'Downloading update',
+                notificationText: totalBytes > 0
+                    ? '${(cumulative / (1024 * 1024)).toStringAsFixed(1)} MB / ${(totalBytes / (1024 * 1024)).toStringAsFixed(1)} MB'
+                    : '${(cumulative / (1024 * 1024)).toStringAsFixed(1)} MB downloaded',
+                notificationButtons: const [
+                  NotificationButton(id: 'cancel', text: 'Cancel'),
+                ],
+              ));
+            } catch (_) {}
           },
         );
         break;
       } on DioException catch (e) {
         if (_cancelToken?.isCancelled == true) {
           state = UpdateState.cancelled;
-          // delete part
           try {
             if (await part.exists()) await part.delete();
           } catch (_) {}
+          try {
+            await FlutterForegroundTask.stopService();
+          } catch (_) {}
+          _activeUpdateController = null;
           notifyListeners();
-          // return to available
           state = UpdateState.available;
           notifyListeners();
           return;
@@ -238,6 +330,10 @@ class UpdateController extends ChangeNotifier {
           try {
             if (await part.exists()) await part.delete();
           } catch (_) {}
+          try {
+            await FlutterForegroundTask.stopService();
+          } catch (_) {}
+          _activeUpdateController = null;
           notifyListeners();
           return;
         }
@@ -254,6 +350,10 @@ class UpdateController extends ChangeNotifier {
         try {
           if (await part.exists()) await part.delete();
         } catch (_) {}
+        try {
+          await FlutterForegroundTask.stopService();
+        } catch (_) {}
+        _activeUpdateController = null;
         notifyListeners();
         return;
       }
@@ -279,9 +379,22 @@ class UpdateController extends ChangeNotifier {
       await part.rename(target.path);
       filePath = target.path;
       state = UpdateState.ready;
+      try {
+        await FlutterForegroundTask.updateService(
+          notificationTitle: 'Update ready - tap to install',
+          notificationText: 'Update ${info!.version} downloaded',
+        );
+        await Future<void>.delayed(const Duration(seconds: 2));
+        await FlutterForegroundTask.stopService();
+      } catch (_) {}
+      _activeUpdateController = null;
     } catch (e) {
       state = UpdateState.failed;
       error = e.toString();
+      try {
+        await FlutterForegroundTask.stopService();
+      } catch (_) {}
+      _activeUpdateController = null;
     }
     notifyListeners();
   }
@@ -311,7 +424,7 @@ class UpdateController extends ChangeNotifier {
   String lastCheckedLabel() {
     if (_lastCheck == null) return '';
     final t = _lastCheck!;
-    return 'today ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+    return '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
   }
 
   void reset() {

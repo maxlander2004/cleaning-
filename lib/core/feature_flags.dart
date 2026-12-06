@@ -22,5 +22,6 @@ const bool kPlayerResilience = true;
 const bool kUpdateProgressUI = true;
 const bool kPlayerControlsV2 = true;
 const bool kDownloadBadges = true;
+const bool kUpdateIndicator = true;
 const bool kContinueWatchingRow = true;
 const bool kNewPlayerScreen = true;

@@ -12,6 +12,7 @@ import '../core/app_state.dart';
 import '../core/crash_log.dart';
 import '../core/update/update_controller.dart';
 import 'modules_screen.dart';
+import 'update_check_row.dart';
 import 'widgets.dart';
 
 /// Slider for how many downloads transfer at once (1–8). It keeps the dragged
@@ -70,15 +71,15 @@ class _ConcurrencySettingState extends State<_ConcurrencySetting> {
   }
 }
 
-class _UpdateSheet extends StatefulWidget {
-  const _UpdateSheet({required this.controller});
+class UpdateSheet extends StatefulWidget {
+  const UpdateSheet({super.key, required this.controller});
   final UpdateController controller;
 
   @override
-  State<_UpdateSheet> createState() => _UpdateSheetState();
+  State<UpdateSheet> createState() => UpdateSheetState();
 }
 
-class _UpdateSheetState extends State<_UpdateSheet> {
+class UpdateSheetState extends State<UpdateSheet> {
   @override
   void initState() {
     super.initState();
@@ -271,7 +272,7 @@ class SettingsScreen extends StatelessWidget {
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
-      builder: (ctx) => _UpdateSheet(controller: controller),
+      builder: (ctx) => UpdateSheet(controller: controller),
     );
   }
 
@@ -642,23 +643,10 @@ class SettingsScreen extends StatelessWidget {
               (value) => state.setSetting('updateUrl', value),
             ),
           ),
-          ListTile(
-            title: const Text('Check for updates'),
-            subtitle: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('This build: ${state.appVersion}'),
-                if (update.state == UpdateState.downloading && update.totalBytes > 0)
-                  LinearProgressIndicator(
-                    value: (update.bytesReceived / update.totalBytes).clamp(0.0, 1.0),
-                  ),
-                Text('Last checked: ${update.lastCheckedLabel()}'),
-              ],
-            ),
-            trailing: update.state == UpdateState.checking
-                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.system_update_alt),
-            onTap: () => _checkUpdate(context),
+          UpdateCheckRow(
+            state: state,
+            update: update,
+            onCheck: () => _checkUpdate(context),
           ),
           const Divider(),
           const SectionHeader('About'),
