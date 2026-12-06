@@ -5,6 +5,15 @@ on:
     branches: [ main ]
     tags: [ 'v*' ]
   workflow_dispatch:
+    inputs:
+      arm64_small:
+        description: 'Build a smaller arm64-only APK (excludes 32-bit ARM and x86)'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
 
 permissions:
   contents: write
@@ -12,6 +21,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      BUILD_ARM64_ONLY: ${{ github.event.inputs.arm64_small || 'false' }}
     # A stuck Gradle job used to sit here for the better part of an hour.
     timeout-minutes: 45
     steps:
@@ -129,6 +140,31 @@ jobs:
           chmod 600 "$HOME/.android/debug.keystore"
           cp android_debug.keystore android/android_debug.keystore
 
+      - name: Optional arm64-only + minify (labelled workflow option)
+        if: env.BUILD_ARM64_ONLY == 'true'
+        run: |
+          # Restrict native libs to arm64-v8a so media_kit/libmpv's other ABIs
+          # (armeabi-v7a, x86_64) are not packaged, and enable R8 + resource
+          # shrinking for the smaller build. Kept behind an explicit opt-in.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('android/app/build.gradle.kts')
+          s = p.read_text()
+          if 'abiFilters' not in s:
+              s = s.replace('defaultConfig {', 'defaultConfig {\n        ndk { abiFilters += "arm64-v8a" }', 1)
+          if 'isMinifyEnabled' not in s:
+              s = s.replace('buildTypes {', 'buildTypes {\n        getByName("release") {\n            isMinifyEnabled = true\n            isShrinkResources = true\n            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")\n        }', 1)
+          p.write_text(s)
+          PY
+          cat > android/app/proguard-rules.pro <<'EOF'
+          -keep class io.flutter.** { *; }
+          -keep class dev.fluttercommunity.plus.** { *; }
+          -keep class com.ryanheise.audioservice.** { *; }
+          -keep class com.pravera.flutter_foreground_task.** { *; }
+          -dontwarn com.sun.jna.**
+          EOF
+          echo "arm64-only + minify enabled"
+
       - name: Resolve dependencies
         run: flutter pub get
 
@@ -143,7 +179,17 @@ jobs:
         run: |
           set -o pipefail
           BUILD_NUMBER=$((10000 + GITHUB_RUN_NUMBER))
-          flutter build apk --release --build-number=$BUILD_NUMBER --build-name=0.1.60 > build.log 2>&1 || { echo 'BUILD FAILED'; tail -60 build.log; exit 1; }
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            BUILD_NAME="${GITHUB_REF_NAME#v}"
+          else
+            BUILD_NAME="$(sed -n 's/^version: *//p' pubspec.yaml | head -1 | cut -d+ -f1)"
+          fi
+          TARGET_PLATFORM=""
+          if [ "${BUILD_ARM64_ONLY}" = "true" ]; then
+            TARGET_PLATFORM="--target-platform android-arm64"
+          fi
+          echo "Building with build-name=${BUILD_NAME} build-number=${BUILD_NUMBER} arm64_only=${BUILD_ARM64_ONLY}"
+          flutter build apk --release ${TARGET_PLATFORM} --build-number=$BUILD_NUMBER --build-name="${BUILD_NAME}" > build.log 2>&1 || { echo 'BUILD FAILED'; tail -60 build.log; exit 1; }
 
       - name: Upload build log on failure
         if: failure()
@@ -173,7 +219,16 @@ jobs:
           echo "$BADGING" | sed -n '1,3p'
           PKG="$(echo "$BADGING" | awk -F"'" '/^package: name=/{print $2; exit}')"
           VC="$(echo "$BADGING" | awk -F"'" '/^package: name=/{print $4; exit}')"
-          echo "package=$PKG versionCode=$VC"
+          VN="$(echo "$BADGING" | sed -n \"s/.*versionName='\([^']*\)'.*/\1/p\" | head -1)"
+          echo "package=$PKG versionCode=$VC versionName=$VN"
+          # Tag/version-name gate: the installed app's version must equal the tag.
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_VERSION="${GITHUB_REF_NAME#v}"
+            if [ "$VN" != "$TAG_VERSION" ]; then
+              echo "VERSION NAME MISMATCH: apk=$VN != tag=$TAG_VERSION" >&2
+              exit 1
+            fi
+          fi
           # Package id gate.
           if [ "$PKG" != "$PINNED_PKG" ]; then
             echo "PACKAGE ID MISMATCH: $PKG != $PINNED_PKG" >&2
