@@ -26,6 +26,21 @@ class UpdateCheckFailed extends UpdateCheckResult {
   final Object error;
 }
 
+/// Release tags in a GitHub releases Atom feed, in the order GitHub lists
+/// them (newest first). Pure so the parsing can be tested without a network.
+List<String> releaseTagsFromFeed(String atom) {
+  final tags = <String>[];
+  for (final entry in RegExp(r'<entry>([\s\S]*?)</entry>').allMatches(atom)) {
+    final block = entry.group(1) ?? '';
+    final title = RegExp(r'<title>\s*([^<]+?)\s*</title>').firstMatch(block);
+    if (title == null) continue;
+    final tag = title.group(1)!.trim();
+    if (tag.isEmpty) continue;
+    tags.add(tag);
+  }
+  return tags;
+}
+
 /// A newer build, as published by `check.json` or a GitHub release.
 class UpdateInfo {
   const UpdateInfo({
@@ -60,12 +75,34 @@ class UpdateChecker {
   final String checkUrl;
   final Dio _dio;
 
+  static const String repositoryOwner = 'maxlander2004';
+  static const String repositoryName = 'vesper-player';
+  static const String repositoryUrl =
+      'https://github.com/$repositoryOwner/$repositoryName';
+
+  /// GitHub's releases API. It is unauthenticated here, so it can be rate
+  /// limited; [releasesFeedUrl] is the limit-free fallback.
   static const String defaultCheckUrl =
-      'https://api.github.com/repos/maxlander2004/cleaning-/releases/latest';
+      'https://api.github.com/repos/$repositoryOwner/$repositoryName/releases/latest';
+
+  /// The public releases Atom feed: no token, no rate limit, and it is not
+  /// blocked the way an API call can be.
+  static const String releasesFeedUrl =
+      'https://github.com/$repositoryOwner/$repositoryName/releases.atom';
 
   /// Returns a sealed result distinguishing no update, available update, and
-  /// failure.
+  /// failure. When the configured manifest does not report an update (or
+  /// cannot be reached), the public release feed is checked as well, so a new
+  /// GitHub release is never invisible in the app.
   Future<UpdateCheckResult> check() async {
+    final primary = await _checkConfigured();
+    if (primary is UpdateAvailable) return primary;
+    final fallback = await _checkReleaseFeed();
+    if (fallback is UpdateAvailable) return fallback;
+    return primary;
+  }
+
+  Future<UpdateCheckResult> _checkConfigured() async {
     try {
       final url = checkUrl.trim();
       if (url.isEmpty) return const NoUpdate();
@@ -89,7 +126,7 @@ class UpdateChecker {
 
       // GitHub Releases shape.
       if (decoded.containsKey('tag_name') && decoded['assets'] is List) {
-        return _fromGitHub(decoded, localVersion, localBuild);
+        return await _fromGitHub(decoded, localVersion, localBuild);
       }
 
       // check.json shape.
@@ -114,6 +151,66 @@ class UpdateChecker {
     } catch (error) {
       return UpdateCheckFailed(error);
     }
+  }
+
+  /// Reads [releasesFeedUrl] and builds the APK link from the tag. The asset
+  /// name is fixed by the release workflow (`app-release.apk`).
+  Future<UpdateCheckResult> _checkReleaseFeed() async {
+    try {
+      final response = await _dio.get<String>(
+        releasesFeedUrl,
+        options: Options(
+          responseType: ResponseType.plain,
+          headers: const {
+            'Accept': 'application/atom+xml, application/xml, text/xml',
+            'User-Agent': 'Vesper-Update-Checker',
+          },
+          validateStatus: (status) => status != null && status == 200,
+        ),
+      );
+      final text = response.data ?? '';
+      final info = await PackageInfo.fromPlatform();
+      final localVersion = info.version;
+      final localBuild = int.tryParse(info.buildNumber) ?? 0;
+
+      for (final tag in releaseTagsFromFeed(text)) {
+        final version = tag.replaceFirst(RegExp(r'^v'), '');
+        if (version.isEmpty) continue;
+        try {
+          Version.parse(version.split('+').first);
+        } catch (_) {
+          continue;
+        }
+        if (!_isNewerVersion(version, localVersion)) continue;
+        final apkUrl =
+            '$repositoryUrl/releases/download/$tag/app-release.apk';
+        return UpdateAvailable(UpdateInfo(
+          version: version,
+          build: localBuild + 1,
+          apkUrl: apkUrl,
+          sha256: await _fetchChecksum(tag, 'app-release.apk'),
+        ));
+      }
+      return const NoUpdate();
+    } catch (error) {
+      return UpdateCheckFailed(error);
+    }
+  }
+
+  Future<String?> _fetchChecksum(String tag, String apkName) async {
+    try {
+      final response = await _dio.get<String>(
+        '$repositoryUrl/releases/download/$tag/SHA256SUMS',
+        options: Options(responseType: ResponseType.plain),
+      );
+      for (final line in (response.data ?? '').split('\n')) {
+        final parts = line.trim().split(RegExp(r'\s+'));
+        if (parts.length >= 2 && parts.last.replaceFirst('./', '') == apkName) {
+          return parts.first;
+        }
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<UpdateCheckResult> _fromGitHub(
@@ -168,7 +265,9 @@ class UpdateChecker {
           final text = r.data ?? '';
           for (final line in text.split('\n')) {
             final parts = line.trim().split(RegExp(r'\s+'));
-            if (parts.length >= 2 && parts.last == apkName) {
+            // sha256sum writes the name as ./app-release.apk
+            if (parts.length >= 2 &&
+                parts.last.replaceFirst('./', '') == apkName) {
               sha = parts.first;
             }
           }

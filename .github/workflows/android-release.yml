@@ -143,7 +143,7 @@ jobs:
         run: |
           set -o pipefail
           BUILD_NUMBER=$((10000 + GITHUB_RUN_NUMBER))
-          flutter build apk --release --build-number=$BUILD_NUMBER --build-name=0.1.55 > build.log 2>&1 || { echo 'BUILD FAILED'; tail -60 build.log; exit 1; }
+          flutter build apk --release --build-number=$BUILD_NUMBER --build-name=0.1.56 > build.log 2>&1 || { echo 'BUILD FAILED'; tail -60 build.log; exit 1; }
 
       - name: Upload build log on failure
         if: failure()
@@ -229,3 +229,30 @@ jobs:
           files: |
             dist/*.apk
             dist/SHA256SUMS
+
+      # Keep the published update manifest pointing at the release that was
+      # just attached, so the documented check.json shape never goes stale.
+      - name: Refresh check.json for the in-app updater
+        if: startsWith(github.ref, 'refs/tags/v')
+        continue-on-error: true
+        run: |
+          set -e
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          BUILD_NUMBER=$((10000 + GITHUB_RUN_NUMBER))
+          APK_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}/app-release.apk"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          cat > check.json <<EOF
+          {
+            "version": "${VERSION}",
+            "build": ${BUILD_NUMBER},
+            "apkUrl": "${APK_URL}",
+            "changelog": []
+          }
+          EOF
+          git add check.json
+          git commit -m "Refresh check.json for ${TAG} [skip ci]"
+          git push origin main

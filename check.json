@@ -1,10 +1,9 @@
 {
-  "version": "0.1.30",
-  "build": 30,
-  "apkUrl": "https://github.com/maxlander2004/cleaning-/releases/download/v0.1.30/app-release.apk",
+  "version": "0.1.55",
+  "build": 10207,
+  "apkUrl": "https://github.com/maxlander2004/vesper-player/releases/download/v0.1.55/app-release.apk",
   "changelog": [
-    "Downloads can resume after app restarts (persisted validator).",
-    "Module updates are detected in the catalogue list.",
-    "Backup export/import and local crash log added in Settings."
+    "Downloads follow player pages instead of failing with an HTML error.",
+    "Stale signed links are refreshed through the plugin before giving up."
   ]
 }
