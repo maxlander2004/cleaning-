@@ -95,6 +95,15 @@ Future<void> showDownloadsOverflowMenu(BuildContext context) async {
         ),
       ),
       const PopupMenuItem(
+        value: 'merge',
+        child: ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(Icons.merge_type),
+          title: Text('Merge old downloads'),
+        ),
+      ),
+      const PopupMenuItem(
         value: 'location',
         child: ListTile(
           dense: true,
@@ -148,6 +157,12 @@ Future<void> showDownloadsOverflowMenu(BuildContext context) async {
         showSnack(context, 'Removed $removed orphaned download(s).');
       }
       break;
+    case 'merge':
+      final merged = await state.mergeOldDownloads();
+      if (context.mounted) {
+        showSnack(context, 'Merged $merged old download(s).');
+      }
+      break;
     case 'location':
       await state.changeDownloadLocation(context);
       break;
@@ -172,8 +187,12 @@ class _DownloadsV2State extends State<_DownloadsV2> {
 
   late final AppState _state;
   String _filter = 'all';
+  bool _selectMode = false;
+  final Set<String> _selected = <String>{};
   final Set<String> _pendingDelete = <String>{};
   final Map<String, Timer> _deleteTimers = <String, Timer>{};
+  Timer? _batchDeleteTimer;
+  List<DownloadEntry> _batchDeleteEntries = const [];
   final Map<String, bool> _groupOpen = <String, bool>{};
   final Set<String> _expandedRows = <String>{};
 
@@ -277,6 +296,157 @@ class _DownloadsV2State extends State<_DownloadsV2> {
     });
   }
 
+  Future<void> _batchAction(String action) async {
+    if (!_state.downloadsMultiSelect) return;
+    final selectedEntries = _state.downloadList
+        .where((e) => _selected.contains(e.key))
+        .toList(growable: false);
+    if (selectedEntries.isEmpty) return;
+    if (action == 'delete') {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Delete ${selectedEntries.length} downloads?'),
+          content: const Text('This removes the files from your phone.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Delete'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true) return;
+      _deferredBatchDelete(selectedEntries);
+      return;
+    }
+    if (action == 'cancel') {
+      final allQueued = selectedEntries.every((e) => e.status == 'queued');
+      if (!allQueued) {
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text('Cancel ${selectedEntries.length} downloads?'),
+            content: const Text('Progress is lost.'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Keep'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Cancel'),
+              ),
+            ],
+          ),
+        );
+        if (ok != true) return;
+      }
+    }
+    int done = 0;
+    int skipped = 0;
+    for (final entry in selectedEntries) {
+      try {
+        switch (action) {
+          case 'pause':
+            if (entry.status == 'running' || entry.status == 'queued') {
+              await _state.pauseDownload(entry);
+              done++;
+            } else {
+              skipped++;
+            }
+            break;
+          case 'resume':
+            if (entry.status == 'paused' || entry.status == 'queued' || entry.status == 'failed') {
+              await _state.resumeDownload(entry);
+              done++;
+            } else {
+              skipped++;
+            }
+            break;
+          case 'cancel':
+            if (entry.status == 'running' || entry.status == 'queued' || entry.status == 'paused') {
+              await _state.cancelDownload(entry);
+              done++;
+            } else {
+              skipped++;
+            }
+            break;
+        }
+      } on Object {
+        skipped++;
+      }
+      await Future<void>.delayed(Duration.zero);
+    }
+    if (mounted) {
+      setState(() {
+        _selectMode = false;
+        _selected.clear();
+      });
+      final msg = skipped > 0 ? '$action $done (skipped $skipped)' : '$action $done';
+      showSnack(context, msg);
+    }
+  }
+
+  void _deferredBatchDelete(List<DownloadEntry> entries) {
+    for (final e in entries) {
+      _pendingDelete.add(e.key);
+    }
+    _batchDeleteEntries = List<DownloadEntry>.from(entries);
+    _batchDeleteTimer?.cancel();
+    _batchDeleteTimer = Timer(const Duration(seconds: 6), () async {
+      final toDelete = _batchDeleteEntries;
+      _batchDeleteEntries = const [];
+      _batchDeleteTimer = null;
+      for (final e in toDelete) {
+        _pendingDelete.remove(e.key);
+      }
+      if (mounted) setState(() {});
+      for (final e in toDelete) {
+        try {
+          await _state.deleteDownload(e);
+        } on Object {
+          // ignore
+        }
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+    if (mounted) {
+      setState(() {
+        _selectMode = false;
+        _selected.clear();
+      });
+      final messenger = ScaffoldMessenger.of(context);
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('Deleted ${entries.length} download(s).'),
+            duration: const Duration(seconds: 6),
+            action: SnackBarAction(
+              label: 'Undo',
+              onPressed: () {
+                _batchDeleteTimer?.cancel();
+                _batchDeleteTimer = null;
+                _batchDeleteEntries = const [];
+                if (mounted) {
+                  setState(() {
+                    for (final e in entries) {
+                      _pendingDelete.remove(e.key);
+                    }
+                  });
+                }
+              },
+            ),
+          ),
+        );
+    }
+  }
+
   void _delete(DownloadEntry entry) {
     final key = entry.key;
     setState(() => _pendingDelete.add(key));
@@ -367,8 +537,39 @@ class _DownloadsV2State extends State<_DownloadsV2> {
     final filtered = filterDownloads(items, _filter);
     final groups = groupDownloads(filtered);
 
-    return Column(
-      children: [
+    return PopScope(
+      canPop: !_selectMode,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        if (_selectMode) {
+          setState(() {
+            _selectMode = false;
+            _selected.clear();
+          });
+        }
+      },
+      child: Column(
+        children: [
+          if (_selectMode) _SelectHeader(
+          count: _selected.length,
+          hidden: _selected.where((k) => !filtered.any((e) => e.key == k)).length,
+          onSelectAll: () {
+            setState(() {
+              final visibleKeys = filtered.map((e) => e.key).toSet();
+              if (visibleKeys.every((k) => _selected.contains(k))) {
+                _selected.removeAll(visibleKeys);
+              } else {
+                _selected.addAll(visibleKeys);
+              }
+              if (_selected.isEmpty) _selectMode = false;
+            });
+          },
+          onExit: () => setState(() {
+            _selectMode = false;
+            _selected.clear();
+          }),
+          allSelected: filtered.isNotEmpty && filtered.every((e) => _selected.contains(e.key)),
+        ),
         _StorageStrip(
           used: _usedBytes,
           free: _freeBytes,
@@ -400,12 +601,41 @@ class _DownloadsV2State extends State<_DownloadsV2> {
                       open: open,
                       onToggle: () =>
                           setState(() => _groupOpen[group.id] = !open),
+                      onLongPress: _state.downloadsMultiSelect
+                          ? () {
+                              HapticFeedback.lightImpact();
+                              setState(() {
+                                _selectMode = true;
+                                for (final e in group.entries) {
+                                  _selected.add(e.key);
+                                }
+                              });
+                            }
+                          : null,
                       rowBuilder: (entry) => _buildRow(context, entry),
                     );
                   },
-                ),
+                                ),
         ),
+        if (_selectMode && _selected.isNotEmpty)
+          _SelectActionBar(
+            count: _selected.length,
+            hasRunning: _state.downloadList
+                .where((e) => _selected.contains(e.key))
+                .any((e) => e.status == 'running' || e.status == 'queued'),
+            hasPaused: _state.downloadList
+                .where((e) => _selected.contains(e.key))
+                .any((e) => e.status == 'paused' || e.status == 'queued' || e.status == 'failed'),
+            hasCancellable: _state.downloadList
+                .where((e) => _selected.contains(e.key))
+                .any((e) => e.status == 'running' || e.status == 'queued' || e.status == 'paused'),
+            onPause: () => _batchAction('pause'),
+            onResume: () => _batchAction('resume'),
+            onCancel: () => _batchAction('cancel'),
+            onDelete: () => _batchAction('delete'),
+          ),
       ],
+      ),
     );
   }
 
@@ -416,7 +646,41 @@ class _DownloadsV2State extends State<_DownloadsV2> {
       entry: entry,
       title: split.label,
       expanded: _expandedRows.contains(entry.key),
+      selectMode: _selectMode,
+      selected: _selected.contains(entry.key),
+      onToggleSelect: () {
+        if (!_state.downloadsMultiSelect) return;
+        setState(() {
+          if (_selected.contains(entry.key)) {
+            _selected.remove(entry.key);
+          } else {
+            _selected.add(entry.key);
+          }
+          if (_selected.isEmpty) _selectMode = false;
+        });
+      },
+      onLongPress: _state.downloadsMultiSelect
+          ? () {
+              HapticFeedback.lightImpact();
+              setState(() {
+                _selectMode = true;
+                _selected.add(entry.key);
+              });
+            }
+          : null,
       onTap: () {
+        if (_selectMode) {
+          if (!_state.downloadsMultiSelect) return;
+          setState(() {
+            if (_selected.contains(entry.key)) {
+              _selected.remove(entry.key);
+            } else {
+              _selected.add(entry.key);
+            }
+            if (_selected.isEmpty) _selectMode = false;
+          });
+          return;
+        }
         if (entry.status == 'done') {
           _openPlayer(entry);
         } else {
@@ -749,12 +1013,14 @@ class _ShowSection extends StatelessWidget {
     required this.open,
     required this.onToggle,
     required this.rowBuilder,
+    this.onLongPress,
   });
 
   final DownloadGroup group;
   final bool open;
   final VoidCallback onToggle;
   final Widget Function(DownloadEntry entry) rowBuilder;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -764,6 +1030,7 @@ class _ShowSection extends StatelessWidget {
       children: [
         InkWell(
           onTap: onToggle,
+          onLongPress: onLongPress,
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 56),
             child: Padding(
@@ -843,6 +1110,10 @@ class _DownloadRow extends StatelessWidget {
     required this.onDelete,
     required this.onDetails,
     required this.onPlay,
+    this.selectMode = false,
+    this.selected = false,
+    this.onToggleSelect,
+    this.onLongPress,
   });
 
   final DownloadEntry entry;
@@ -853,6 +1124,10 @@ class _DownloadRow extends StatelessWidget {
   final VoidCallback onDelete;
   final VoidCallback onDetails;
   final VoidCallback? onPlay;
+  final bool selectMode;
+  final bool selected;
+  final VoidCallback? onToggleSelect;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -864,10 +1139,12 @@ class _DownloadRow extends StatelessWidget {
     final progress = entry.bytesTotal > 0 ? entry.progress : null;
 
     return Material(
-      color: Colors.transparent,
+      color: selected && selectMode
+          ? Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.18)
+          : Colors.transparent,
       child: InkWell(
         onTap: onTap,
-        onLongPress: onAction,
+        onLongPress: onLongPress ?? onAction,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
           child: Column(
@@ -877,6 +1154,17 @@ class _DownloadRow extends StatelessWidget {
                 constraints: const BoxConstraints(minHeight: 60),
                 child: Row(
                   children: [
+                    if (selectMode) ...[
+                      SizedBox(
+                        width: 28,
+                        child: Checkbox(
+                          value: selected,
+                          onChanged: (_) => onToggleSelect?.call(),
+                          shape: const CircleBorder(),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                    ],
                     _PosterThumb(
                       entry: entry,
                       size: 44,
@@ -903,17 +1191,19 @@ class _DownloadRow extends StatelessWidget {
                         ],
                       ),
                     ),
-                    _RowAction(
-                      phase: phase,
-                      onPressed: onAction,
-                      enabled: phase != DownloadPhase.done || onPlay != null,
-                    ),
-                    _RowMenu(
-                      entry: entry,
-                      onDetails: onDetails,
-                      onDelete: onDelete,
-                      onPlay: onPlay,
-                    ),
+                    if (!selectMode) ...[
+                      _RowAction(
+                        phase: phase,
+                        onPressed: onAction,
+                        enabled: phase != DownloadPhase.done || onPlay != null,
+                      ),
+                      _RowMenu(
+                        entry: entry,
+                        onDetails: onDetails,
+                        onDelete: onDelete,
+                        onPlay: onPlay,
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -1978,6 +2268,153 @@ class _Subtitle extends StatelessWidget {
           ],
         );
     }
+  }
+}
+
+class _SelectHeader extends StatelessWidget {
+  const _SelectHeader({
+    required this.count,
+    required this.hidden,
+    required this.onSelectAll,
+    required this.onExit,
+    required this.allSelected,
+  });
+
+  final int count;
+  final int hidden;
+  final VoidCallback onSelectAll;
+  final VoidCallback onExit;
+  final bool allSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = hidden > 0
+        ? '$count selected ($hidden hidden)'
+        : '$count selected';
+    return Material(
+      color: Theme.of(context).colorScheme.surface,
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: Row(
+            children: [
+              IconButton(
+                tooltip: 'Exit selection',
+                icon: const Icon(Icons.close),
+                onPressed: onExit,
+              ),
+              const SizedBox(width: 4),
+              Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
+              const Spacer(),
+              TextButton(
+                onPressed: onSelectAll,
+                child: Text(allSelected ? 'Deselect all' : 'Select all'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SelectActionBar extends StatelessWidget {
+  const _SelectActionBar({
+    required this.count,
+    required this.hasRunning,
+    required this.hasPaused,
+    required this.hasCancellable,
+    required this.onPause,
+    required this.onResume,
+    required this.onCancel,
+    required this.onDelete,
+  });
+
+  final int count;
+  final bool hasRunning;
+  final bool hasPaused;
+  final bool hasCancellable;
+  final VoidCallback onPause;
+  final VoidCallback onResume;
+  final VoidCallback onCancel;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Theme.of(context).colorScheme.surface,
+      elevation: 8,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: Row(
+            children: [
+              _Action(
+                icon: Icons.pause,
+                label: 'Pause',
+                enabled: hasRunning,
+                onTap: onPause,
+              ),
+              _Action(
+                icon: Icons.play_arrow,
+                label: 'Resume',
+                enabled: hasPaused,
+                onTap: onResume,
+              ),
+              _Action(
+                icon: Icons.stop_circle_outlined,
+                label: 'Cancel',
+                enabled: hasCancellable,
+                onTap: onCancel,
+              ),
+              _Action(
+                icon: Icons.delete_outline,
+                label: 'Delete',
+                enabled: true,
+                onTap: onDelete,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Action extends StatelessWidget {
+  const _Action({
+    required this.icon,
+    required this.label,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = enabled ? null : Colors.white38;
+    return Expanded(
+      child: InkWell(
+        onTap: enabled ? onTap : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, color: color),
+              const SizedBox(height: 2),
+              Text(label, style: TextStyle(fontSize: 11, color: color)),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 

@@ -456,6 +456,14 @@ class AppState extends ChangeNotifier {
     await _reloadDownloads();
   }
 
+  Future<void> cancelDownload(DownloadEntry entry) async {
+    final id = entry.id;
+    if (id == null) return;
+    downloads.cancel(id);
+    await db.updateDownload(entry.copyWith(status: 'canceled', error: 'canceled'));
+    await _reloadDownloads();
+  }
+
   Future<void> pauseAllDownloads() async {
     await downloads.pauseAll();
     await _reloadDownloads();
@@ -514,6 +522,12 @@ class AppState extends ChangeNotifier {
     return removed;
   }
 
+  Future<int> mergeOldDownloads() async {
+    final merged = await downloads.mergeOldDownloads();
+    await _reloadDownloads();
+    return merged;
+  }
+
   Future<List<({String query, DateTime time, String? key})>> searchHistory() =>
       db.searchHistory();
 
@@ -558,6 +572,14 @@ class AppState extends ChangeNotifier {
 
   /// The compact downloads layout, unless this device turned it off.
   bool get downloadsV2 => kDownloadsV2 && settings['downloads.v2'] != '0';
+
+  /// Single-file downloads: every download becomes one playable file.
+  bool get singleFileDownloads =>
+      kSingleFileDownloads && settings['downloads.singleFile'] != '0';
+
+  /// Multi-select on the Downloads screen.
+  bool get downloadsMultiSelect =>
+      kDownloadsMultiSelect && settings['downloads.multiSelect'] != '0';
 
   bool get advancedSearch => settings['search.advanced'] != '0';
   bool get searchSuggestions => settings['search.suggestions'] != '0';

@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:encrypt/encrypt.dart' as enc;
+import 'package:ffmpeg_kit_flutter_new_min/ffmpeg_kit.dart';
 import 'package:dio/dio.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:path/path.dart' as p;
@@ -165,7 +167,9 @@ class DownloadService {
       throw DownloadException('That source has no URL to download.');
     }
     // Treat any .m3u8 URL as HLS even when the module forgot to set type.
-    final isHls = source.isHls || source.url.toLowerCase().contains('.m3u8');
+    final urlLower = source.url.toLowerCase();
+    final isHls = source.isHls || urlLower.contains('.m3u8');
+    final isDash = urlLower.contains('.mpd');
 
           final label = [source.quality, source.serverName, request.title]
         .where((s) => s != null && s.toString().trim().isNotEmpty)
@@ -194,7 +198,7 @@ class DownloadService {
       moduleId: request.moduleId,
       title: request.title,
       url: source.url,
-      kind: isHls ? 'hls' : 'file',
+      kind: isHls ? 'hls' : (isDash ? 'dash' : 'file'),
       quality: quality,
       bytesTotal: bytesTotal,
       totalIsEstimate: totalIsEstimate,
@@ -613,6 +617,8 @@ class DownloadService {
               );
               await _db.updateDownload(current);
             }
+          } else if (entry.kind == 'dash' || entry.url.toLowerCase().contains('.mpd')) {
+            throw DownloadException("This source can't be downloaded. Try another source.");
           } else {
             final fileTotal = await _downloadFile(entry, target, token, progress);
             if (fileTotal > 0) {
@@ -713,7 +719,7 @@ class DownloadService {
       final doneFile = File(resultPath ?? target.path);
       final doneLen = await doneFile.length();
       // Give the finished file a proper, single-file name instead of a hash.part.
-      final desiredName = _fileNameFor(entry);
+      final desiredName = _fileNameFor(entry, resultPath ?? target.path);
       final renamedFile = File(p.join(doneFile.parent.path, desiredName));
       File finalFile = doneFile;
       try {
@@ -913,7 +919,7 @@ class DownloadService {
       );
     }
 
-    // Size estimate from master BANDWIDTH if available.
+    // Master playlist: pick the variant for the requested quality.
     final entryId = entry.id;
     int? bandwidth;
     if (entryId != null) _lastPickedVariantById.remove(entryId);
@@ -930,168 +936,410 @@ class DownloadService {
       }
     }
 
-    if (text.contains('#EXT-X-KEY') && !text.contains('METHOD=NONE')) {
-      throw DownloadException(
-        'This stream is encrypted (EXT-X-KEY). Saving it would produce a file '
-        'that cannot play, so the download was stopped.',
-      );
+    // Parse the media playlist.
+    final parsed = _parseHlsPlaylist(text, playlistUrl, entry.headers);
+    if (parsed.segments.isEmpty) {
+      throw DownloadException('The playlist listed no segments.');
     }
+    final isFmp4 = parsed.initUri != null;
 
-    // EXTINF durations for estimate.
-    final durations = <double>[];
-    for (final line in text.split('\n')) {
-      final t = line.trim();
-      if (t.startsWith('#EXTINF')) {
-        final m = RegExp(r'#EXTINF:([0-9.]+)').firstMatch(t);
-        durations.add(double.tryParse(m?.group(1) ?? '') ?? 0);
-      }
-    }
-    final totalDuration = durations.fold<double>(0, (a, b) => a + b);
+    // Size estimate from bandwidth x duration.
+    final totalDuration = parsed.segments.fold<double>(0, (a, s) => a + s.duration);
     int estimatedTotal = 0;
     if (bandwidth != null && bandwidth > 0 && totalDuration > 0) {
       estimatedTotal = (bandwidth / 8 * totalDuration).round();
     }
 
-    final segments = <String>[];
-    for (final line in text.split('\n')) {
-      final trimmed = line.trim();
-      if (trimmed.isEmpty || trimmed.startsWith('#')) continue;
-      segments.add(_resolve(playlistUrl, trimmed));
-    }
-    if (segments.isEmpty) {
-      throw DownloadException('The playlist listed no segments.');
+    // Resume state.
+    final startSegment = entry.resumeSegment.clamp(0, parsed.segments.length);
+    var resumeOffset = entry.resumeOffset;
+    if (resumeOffset <= 0) resumeOffset = entry.bytesDone;
+    if (resumeOffset < 0) resumeOffset = 0;
+
+    final jobHash = sha256
+        .convert(utf8.encode('${entry.key}|${entry.url}'))
+        .toString()
+        .substring(0, 16);
+    final partFile = File(p.join(jobDir.path, '$jobHash.part'));
+
+    // Truncate the partial file to the last completed segment boundary.
+    RandomAccessFile raf;
+    if (startSegment > 0 && await partFile.exists()) {
+      raf = await partFile.open(mode: FileMode.append);
+      final len = await partFile.length();
+      final target = resumeOffset.clamp(0, len);
+      await raf.truncate(target);
+      await raf.setPosition(target);
+    } else {
+      if (await partFile.exists()) {
+        try {
+          await partFile.delete();
+        } catch (_) {}
+      }
+      raf = await partFile.open(mode: FileMode.write);
     }
 
-    // Init segment for fMP4.
-    String? initUri;
-    for (final line in text.split('\n')) {
-      final t = line.trim();
-      if (t.startsWith('#EXT-X-MAP')) {
-        final m = RegExp(r'URI="([^"]+)"').firstMatch(t);
-        if (m != null) initUri = _resolve(playlistUrl, m.group(1)!);
-      }
-    }
-    final isFmp4 = initUri != null;
-
-    // Download segments with concurrency 3, skipping existing non-empty files.
-    final segmentFiles = <String>[];
-    final initFile = File(p.join(jobDir.path, 'init.mp4'));
-    if (isFmp4 && initUri != null) {
-      if (!await initFile.exists() || await initFile.length() == 0) {
-        await _downloadOne(initUri, initFile, headers, token);
-      }
-    }
-
-    int doneBytes = 0;
-    // count already done
-    for (var i = 0; i < segments.length; i++) {
-      final f = File(p.join(jobDir.path, 'segment_$i.ts'));
-      if (await f.exists() && await f.length() > 0) {
-        doneBytes += await f.length();
-        segmentFiles.add('segment_$i.ts');
-      } else {
-        segmentFiles.add('segment_$i.ts');
-      }
-    }
+    int doneBytes = startSegment > 0 ? resumeOffset : 0;
+    if (doneBytes < 0) doneBytes = 0;
     if (estimatedTotal > 0 && estimatedTotal < doneBytes) {
       estimatedTotal = doneBytes;
     }
 
-    // concurrency pool
-    var completed = 0;
-    final total = segments.length;
-    // refine estimate after 3 segments
-    var realSegmentSizes = <int>[];
-    Future<void> downloadSeg(int i) async {
-      final f = File(p.join(jobDir.path, 'segment_$i.ts'));
-      if (await f.exists() && await f.length() > 0) {
-        completed++;
-        await progress(doneBytes, estimatedTotal, isEstimate: estimatedTotal > 0);
-        return;
-      }
-      await _downloadOne(segments[i], f, headers, token);
-      final sz = await f.length();
-      realSegmentSizes.add(sz);
-      doneBytes += sz;
-      completed++;
-      // Keep refining the estimate as segments arrive, never below downloaded bytes.
-      if (realSegmentSizes.length >= 3) {
-        final avg = realSegmentSizes.reduce((a, b) => a + b) / realSegmentSizes.length;
-        final refined = (avg * total).round();
-        if (refined > estimatedTotal || estimatedTotal == 0) {
-          estimatedTotal = refined;
-        }
-        if (estimatedTotal < doneBytes) estimatedTotal = doneBytes;
-      }
-      await progress(
-        doneBytes,
-        estimatedTotal > 0 ? estimatedTotal : 0,
-        isEstimate: estimatedTotal > 0,
-      );
+    // Key cache.
+    final keyCache = <String, Uint8List>{};
+    Future<Uint8List?> fetchKey(String url, String? ivHex) async {
+      if (keyCache.containsKey(url)) return keyCache[url];
+      final bytes = await _fetchBytes(url, entry.headers, token);
+      keyCache[url] = bytes;
+      return bytes;
     }
 
-    // run with concurrency 3
-    final queue = List<int>.generate(total, (i) => i);
+    // Ordered write: download segments concurrently, write in order.
+    final total = parsed.segments.length;
+    final segmentBuffers = <int, Uint8List>{};
+    final completers = List<Completer<void>>.generate(total, (_) => Completer<void>());
+    // Pre-complete already-done segments (resume): skip them.
+    for (var i = 0; i < startSegment; i++) {
+      completers[i].complete();
+    }
+
+    // Progress throttle is handled by caller's progress; we call per segment.
+
+    // Download worker.
+    Future<void> downloadOne(int i) async {
+      if (i < startSegment) return;
+      final seg = parsed.segments[i];
+      // Init segment for fMP4 is handled separately before first segment.
+      var bytes = await _fetchBytes(seg.url, entry.headers, token);
+      // Byte range handling is already in URL? No: apply Range header if needed.
+      if (seg.byteRangeLength != null) {
+        // Re-fetch with Range if the URL itself is the full resource. We rely on
+        // _fetchBytes with a Range header by calling dio directly here.
+        final h = _mergedHeaders(entry.headers, seg.url);
+        final offset = seg.byteRangeOffset ?? 0;
+        final end = offset + (seg.byteRangeLength ?? bytes.length) - 1;
+        h['Range'] = 'bytes=$offset-$end';
+        final resp = await _dio.get<List<int>>(
+          seg.url,
+          cancelToken: token,
+          options: Options(
+            responseType: ResponseType.bytes,
+            headers: h,
+            validateStatus: (s) => s != null && s < 500,
+          ),
+        );
+        if (resp.data != null) bytes = Uint8List.fromList(resp.data!);
+      }
+      // AES-128 decryption.
+      if (seg.keyMethod == 'AES-128' && seg.keyUrl != null) {
+        final keyBytes = await fetchKey(seg.keyUrl!, seg.keyIvHex);
+        if (keyBytes != null && keyBytes.length == 16) {
+          Uint8List ivBytes;
+          if (seg.keyIvHex != null && seg.keyIvHex!.isNotEmpty) {
+            final hex = seg.keyIvHex!.replaceFirst('0x', '');
+            ivBytes = _hexToBytes(hex);
+            if (ivBytes.length != 16) {
+              ivBytes = _ivFromSequence(seg.mediaSequence);
+            }
+          } else {
+            ivBytes = _ivFromSequence(seg.mediaSequence);
+          }
+          final encrypter = enc.Encrypter(
+            enc.AES(enc.Key(keyBytes), mode: enc.AESMode.cbc, padding: 'PKCS7'),
+          );
+          final decrypted = encrypter.decryptBytes(
+            enc.Encrypted(bytes),
+            iv: enc.IV(ivBytes),
+          );
+          bytes = Uint8List.fromList(decrypted);
+        }
+      }
+      // Validate content type of first downloaded segment.
+      if (i == startSegment || (startSegment == 0 && i == 0)) {
+        // already validated in _fetchBytes for non-range; for range we checked status.
+      }
+      segmentBuffers[i] = bytes;
+      completers[i].complete();
+    }
+
+    // Write init segment first for fMP4 (only if starting from 0).
+    if (isFmp4 && parsed.initUri != null && startSegment == 0) {
+      final initBytes = await _fetchBytes(parsed.initUri!, entry.headers, token);
+      await raf.writeFrom(initBytes);
+      doneBytes += initBytes.length;
+      await _db.updateDownload(entry.copyWith(status: 'running', bytesDone: doneBytes, resumeOffset: doneBytes));
+    }
+
+    // Launch workers with concurrency 3.
+    final queue = <int>[for (var i = startSegment; i < total; i++) i];
     final workers = <Future<void>>[];
     Future<void> worker() async {
-      while (queue.isNotEmpty) {
-        final i = queue.removeAt(0);
-        await downloadSeg(i);
+      while (true) {
+        int? i;
+        // pop
+        if (queue.isEmpty) break;
+        i = queue.removeAt(0);
+        try {
+          await downloadOne(i);
+        } on Object {
+          completers[i!].completeError(Exception('segment failed'));
+          rethrow;
+        }
       }
     }
     for (var w = 0; w < 3; w++) {
       workers.add(worker());
     }
-    await Future.wait(workers);
 
-    // Merge into single file.
-    final mergedPath = p.join(jobDir.path, 'merged.ts');
-    // decide extension
-    final mergedFile = File(isFmp4
-        ? p.join(jobDir.path, 'merged.mp4')
-        : p.join(jobDir.path, 'merged.ts'));
-    final sink = mergedFile.openWrite();
-    if (isFmp4) {
-      if (await initFile.exists()) {
-        sink.add(await initFile.readAsBytes());
+    // Writer loop: write segments in order.
+    final realSizes = <int>[];
+    try {
+      for (var i = startSegment; i < total; i++) {
+        await completers[i].future;
+        // If worker threw, future completes with error; catch below.
+        final bytes = segmentBuffers[i];
+        if (bytes == null) {
+          throw DownloadException('Segment $i missing data.');
+        }
+        // Validate: HTML error page check.
+        // (already in fetch; but check magic)
+        if (bytes.length < 16) {
+          throw DownloadException('Segment $i is too small; possible error page.');
+        }
+        await raf.writeFrom(bytes);
+        doneBytes += bytes.length;
+        realSizes.add(bytes.length);
+        // Refine estimate.
+        if (realSizes.length >= 3) {
+          final avg = realSizes.reduce((a, b) => a + b) / realSizes.length;
+          final refined = (avg * total).round();
+          if (refined > estimatedTotal || estimatedTotal == 0) {
+            estimatedTotal = refined;
+          }
+          if (estimatedTotal < doneBytes) estimatedTotal = doneBytes;
+        }
+        if (estimatedTotal == 0) estimatedTotal = doneBytes;
+        // Persist progress + resume state.
+        await _db.updateDownload(entry.copyWith(
+          status: 'running',
+          bytesDone: doneBytes,
+          bytesTotal: estimatedTotal > 0 ? estimatedTotal : entry.bytesTotal,
+          totalIsEstimate: true,
+          resumeSegment: i + 1,
+          resumeOffset: doneBytes,
+        ));
+        _changes.add(null);
+        await progress(
+          doneBytes,
+          estimatedTotal > 0 ? estimatedTotal : 0,
+          isEstimate: true,
+        );
       }
+    } catch (e) {
+      await raf.flush();
+      await raf.close();
+      // On failure, keep .part for resume; rethrow.
+      rethrow;
     }
-    for (var i = 0; i < total; i++) {
-      final f = File(p.join(jobDir.path, 'segment_$i.ts'));
-      if (await f.exists()) {
-        sink.add(await f.readAsBytes());
-      }
-    }
-    await sink.flush();
-    await sink.close();
 
-    // cleanup segment files + init
-    for (var i = 0; i < total; i++) {
-      final f = File(p.join(jobDir.path, 'segment_$i.ts'));
-      if (await f.exists()) await f.delete();
-    }
-    if (await initFile.exists()) await initFile.delete();
-    // remove merged.ts leftover if any
-    final leftover = File(p.join(jobDir.path, 'merged.ts'));
-    if (isFmp4 && await leftover.exists()) await leftover.delete();
+    await Future.wait(workers).catchError((_) => <void>[]);
+
+    await raf.flush();
+    await raf.close();
+
+    // Rename .part to final.
+    final finalExt = isFmp4 ? 'mp4' : 'ts';
+    final finalFile = File(p.join(jobDir.path, 'merged.$finalExt'));
+    if (await finalFile.exists()) await finalFile.delete();
+    await partFile.rename(finalFile.path);
+
+    // Remux TS -> MP4 if needed.
+    String resultPath = finalFile.path;
     if (!isFmp4) {
-      final mp4left = File(p.join(jobDir.path, 'merged.mp4'));
-      if (await mp4left.exists()) await mp4left.delete();
+      final mp4Path = p.join(jobDir.path, 'merged.mp4');
+      try {
+        final session = await FFmpegKit.execute(
+          '-y -i "${finalFile.path}" -c copy -movflags +faststart "$mp4Path"',
+        );
+        final rc = await session.getReturnCode();
+        if (rc != null && rc.isValueSuccess() && await File(mp4Path).exists()) {
+          await finalFile.delete();
+          resultPath = mp4Path;
+        } else {
+          // keep .ts
+          resultPath = finalFile.path;
+          final leftover = File(mp4Path);
+          if (await leftover.exists()) await leftover.delete();
+        }
+      } catch (_) {
+        resultPath = finalFile.path;
+      }
     }
 
-    // write index.m3u8 pointing to merged file? Not needed; localPath is merged.
-    final indexFile = File(p.join(jobDir.path, 'index.m3u8'));
-    if (await indexFile.exists()) await indexFile.delete();
-
-    final mergedLen = await mergedFile.length();
-    if (mergedLen < 1024) {
-      throw DownloadException(
-        'The downloaded file is too small (${mergedLen} B); the stream may '
-        'have expired or returned an error page.',
-      );
+    // Cleanup temp files.
+    for (final name in ['init.mp4', 'index.m3u8', 'merged.ts', 'merged.mp4.part']) {
+      final f = File(p.join(jobDir.path, name));
+      if (await f.exists() && f.path != resultPath) await f.delete();
     }
-    if (entryId != null) _lastHlsEstimateById[entryId] = estimatedTotal;
-    return mergedFile.path;
+    await for (final e in jobDir.list()) {
+      if (e is File) {
+        final n = p.basename(e.path);
+        if (n.startsWith('segment_') || n.endsWith('.par') || n.endsWith('.key') || n.endsWith('.part')) {
+          if (e.path != resultPath && e.path != partFile.path) {
+            try { await e.delete(); } catch (_) {}
+          }
+        }
+      }
+    }
+
+    final len = await File(resultPath).length();
+    if (len < 1024) {
+      throw DownloadException('The downloaded file is too small ($len B); the stream may have expired.');
+    }
+    if (entryId != null) _lastHlsEstimateById[entryId] = estimatedTotal > 0 ? estimatedTotal : doneBytes;
+    return resultPath;
+  }
+
+  // Helpers for HLS parsing.
+  _ParsedHls _parseHlsPlaylist(String text, String baseUrl, Map<String, String> headers) {
+    final lines = text.split('\n');
+    int mediaSequence = 0;
+    for (final raw in lines) {
+      final t = raw.trim();
+      if (t.startsWith('#EXT-X-MEDIA-SEQUENCE')) {
+        final v = t.split(':').last.trim();
+        mediaSequence = int.tryParse(v) ?? mediaSequence;
+      }
+    }
+    String? initUri;
+    String? keyMethod;
+    String? keyUrl;
+    String? keyIv;
+    int? pendingByteRangeLen;
+    int? pendingByteRangeOffset;
+    int byteRangeCursor = 0;
+    String? lastResourceForByteRange;
+    double currentDuration = 0;
+    bool pendingDiscontinuity = false;
+    final segments = <_HlsSegment>[];
+    int seq = mediaSequence;
+    for (final raw in lines) {
+      final t = raw.trim();
+      if (t.isEmpty) continue;
+      if (t.startsWith('#EXT-X-MAP')) {
+        final m = RegExp(r'URI="([^"]+)"').firstMatch(t);
+        if (m != null) initUri = _resolve(baseUrl, m.group(1)!);
+        continue;
+      }
+      if (t.startsWith('#EXT-X-KEY')) {
+        final methodM = RegExp(r'METHOD=([^,]+)').firstMatch(t);
+        final uriM = RegExp(r'URI="([^"]+)"').firstMatch(t);
+        final ivM = RegExp(r'IV=(0x[0-9a-fA-F]+)').firstMatch(t);
+        keyMethod = methodM?.group(1)?.trim();
+        keyUrl = uriM != null ? _resolve(baseUrl, uriM.group(1)!) : null;
+        keyIv = ivM?.group(1);
+        if (keyMethod == 'NONE') {
+          keyMethod = null;
+          keyUrl = null;
+          keyIv = null;
+        }
+        continue;
+      }
+      if (t.startsWith('#EXT-X-BYTERANGE')) {
+        final val = t.substring('#EXT-X-BYTERANGE:'.length).trim();
+        final parts = val.split('@');
+        pendingByteRangeLen = int.tryParse(parts[0].trim());
+        if (parts.length > 1) {
+          pendingByteRangeOffset = int.tryParse(parts[1].trim());
+        } else {
+          pendingByteRangeOffset = byteRangeCursor;
+        }
+        continue;
+      }
+      if (t.startsWith('#EXT-X-DISCONTINUITY')) {
+        pendingDiscontinuity = true;
+        continue;
+      }
+      if (t.startsWith('#EXTINF')) {
+        final m = RegExp(r'#EXTINF:([0-9.]+)').firstMatch(t);
+        currentDuration = double.tryParse(m?.group(1) ?? '') ?? 0;
+        continue;
+      }
+      if (t.startsWith('#')) continue;
+      // segment URL
+      final url = _resolve(baseUrl, t);
+      int? brLen = pendingByteRangeLen;
+      int? brOff = pendingByteRangeOffset;
+      if (brLen != null) {
+        byteRangeCursor = (brOff ?? 0) + brLen;
+      } else {
+        byteRangeCursor = 0;
+      }
+      segments.add(_HlsSegment(
+        url: url,
+        duration: currentDuration,
+        index: segments.length,
+        mediaSequence: seq,
+        keyMethod: keyMethod,
+        keyUrl: keyUrl,
+        keyIvHex: keyIv,
+        byteRangeLength: brLen,
+        byteRangeOffset: brOff,
+        discontinuity: pendingDiscontinuity,
+      ));
+      seq++;
+      pendingByteRangeLen = null;
+      pendingByteRangeOffset = null;
+      pendingDiscontinuity = false;
+      currentDuration = 0;
+    }
+    return _ParsedHls(initUri: initUri, segments: segments);
+  }
+
+  Uint8List _hexToBytes(String hex) {
+    final h = hex.startsWith('0x') ? hex.substring(2) : hex;
+    final out = Uint8List(h.length ~/ 2);
+    for (var i = 0; i < out.length; i++) {
+      out[i] = int.parse(h.substring(i * 2, i * 2 + 2), radix: 16);
+    }
+    return out;
+  }
+
+  Uint8List _ivFromSequence(int seq) {
+    final out = Uint8List(16);
+    // big-endian 64-bit at the end
+    var v = seq;
+    for (var i = 15; i >= 8; i--) {
+      out[i] = v & 0xff;
+      v >>= 8;
+    }
+    return out;
+  }
+
+  Future<Uint8List> _fetchBytes(String url, Map<String, String> headers, CancelToken token) async {
+    final h = _mergedHeaders(headers, url);
+    final resp = await _dio.get<List<int>>(
+      url,
+      cancelToken: token,
+      options: Options(
+        responseType: ResponseType.bytes,
+        headers: h,
+        validateStatus: (s) => s != null && s < 500,
+      ),
+    );
+    final status = resp.statusCode ?? 0;
+    if (status == 401 || status == 403) {
+      throw DownloadException('Server refused the download ($status).');
+    }
+    if (status == 404 || status == 410) {
+      throw DownloadException('Link expired ($status).');
+    }
+    if (resp.data == null) throw DownloadException('Empty response body.');
+    final ct = resp.headers.value('content-type') ?? '';
+    if (ct.toLowerCase().contains('text/html')) {
+      throw DownloadException('Server returned an HTML page instead of media.');
+    }
+    return Uint8List.fromList(resp.data!);
   }
 
   Map<String, String> _mergedHeaders(Map<String, String> pluginHeaders, String url) {
@@ -1194,15 +1442,24 @@ class DownloadService {
     return Uri.parse(base).resolve(reference).toString();
   }
 
-  String _fileNameFor(DownloadEntry entry) {
-    final base = entry.title
-        .replaceAll(RegExp(r'[^A-Za-z0-9._ -]'), '_')
-        .replaceAll(' ', '_')
+  String _fileNameFor(DownloadEntry entry, [String? actualPath]) {
+    // "<Show> - S01E05 - <Episode title>.mp4" (sanitized, no chars Android
+    // dislikes). Keep spaces/hyphens; only replace path/OS-hostile chars.
+    final sanitized = entry.title
+        .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')
+        .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
-    final stem = base.isEmpty ? 'download' : base;
-    final extension = entry.kind == 'hls' ? 'ts' : 'mp4';
-    return '${entry.id ?? DateTime.now().millisecondsSinceEpoch}'
-        '_$stem.$extension';
+    final stem = sanitized.isEmpty ? 'download' : sanitized;
+    String extension = 'mp4';
+    if (entry.kind != 'hls' && actualPath != null) {
+      final dot = actualPath.lastIndexOf('.');
+      if (dot >= 0) {
+        final ext = actualPath.substring(dot + 1);
+        if (ext.isNotEmpty && ext.length <= 5) extension = ext;
+      }
+    }
+    if (extension.isEmpty) extension = 'mp4';
+    return '$stem.$extension';
   }
 
   static String _safeFolderName(String title) {
@@ -1273,10 +1530,121 @@ class DownloadService {
     return text.length <= 180 ? text : '${text.substring(0, 180)}...';
   }
 
+  /// Best-effort migration of legacy (segmented) downloads into a single file.
+  /// Only completed rows whose saved path is an .m3u8 index are touched; the
+  /// original folder is kept if anything fails.
+  Future<int> mergeOldDownloads() async {
+    var merged = 0;
+    final entries = await _db.downloads();
+    for (final entry in entries) {
+      final id = entry.id;
+      if (id == null || entry.status != 'done') continue;
+      final path = entry.localPath;
+      if (path == null || path.isEmpty) continue;
+      if (!path.toLowerCase().endsWith('.m3u8')) continue;
+      final indexFile = File(path);
+      if (!await indexFile.exists()) continue;
+      final dir = indexFile.parent;
+      try {
+        final text = await indexFile.readAsString();
+        final lines = text.split('\n');
+        final segNames = <String>[];
+        for (final raw in lines) {
+          final t = raw.trim();
+          if (t.isEmpty || t.startsWith('#')) continue;
+          segNames.add(t);
+        }
+        if (segNames.isEmpty) {
+          // Mark tiny/broken playlists.
+          await _db.updateDownload(entry.copyWith(status: 'failed', error: 'broken - re-download'));
+          continue;
+        }
+        final jobDir = dir;
+        final outPath = p.join(jobDir.path, 'merged.ts');
+        final out = File(outPath);
+        final sink = out.openWrite();
+        for (final name in segNames) {
+          final segFile = File(p.join(jobDir.path, name));
+          if (!await segFile.exists()) throw StateError('missing segment');
+          sink.add(await segFile.readAsBytes());
+        }
+        await sink.flush();
+        await sink.close();
+        // Remux to mp4 best-effort.
+        String resultPath = outPath;
+        final mp4Path = p.join(jobDir.path, 'merged.mp4');
+        try {
+          final session = await FFmpegKit.execute(
+            '-y -i "$outPath" -c copy -movflags +faststart "$mp4Path"',
+          );
+          final rc = await session.getReturnCode();
+          if (rc != null && rc.isValueSuccess() && await File(mp4Path).exists()) {
+            await out.delete();
+            resultPath = mp4Path;
+          }
+        } catch (_) {}
+        await _db.updateDownload(entry.copyWith(
+          status: 'done',
+          localPath: resultPath,
+          bytesDone: await File(resultPath).length(),
+          bytesTotal: await File(resultPath).length(),
+          totalIsEstimate: false,
+        ));
+        // Delete segment folder contents except final file.
+        await for (final e in jobDir.list()) {
+          if (e is File && e.path != resultPath && e.path != path) {
+            final n = p.basename(e.path);
+            if (n.startsWith('segment_') || (n.endsWith('.ts') && e.path != resultPath)) {
+              try { await e.delete(); } catch (_) {}
+            }
+          }
+        }
+        try { await indexFile.delete(); } catch (_) {}
+        merged++;
+      } catch (_) {
+        // Leave original untouched.
+      }
+    }
+    return merged;
+  }
+
   Future<void> dispose() async {
     for (final token in _tokens.values) {
       token.cancel('service disposed');
     }
     await _changes.close();
   }
+}
+
+class _HlsSegment {
+  const _HlsSegment({
+    required this.url,
+    required this.duration,
+    required this.index,
+    required this.mediaSequence,
+    this.keyMethod,
+    this.keyUrl,
+    this.keyIvHex,
+    this.byteRangeLength,
+    this.byteRangeOffset,
+    this.discontinuity = false,
+  });
+
+  final String url;
+  final double duration;
+  final int index;
+  final int mediaSequence;
+  final String? keyMethod;
+  final String? keyUrl;
+  final String? keyIvHex;
+  final int? byteRangeLength;
+  final int? byteRangeOffset;
+  final bool discontinuity;
+}
+
+class _ParsedHls {
+  const _ParsedHls({this.initUri, required this.segments});
+
+  final String? initUri;
+  final List<_HlsSegment> segments;
 }

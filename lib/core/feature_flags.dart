@@ -10,5 +10,13 @@ const bool kDownloadsV2 = true;
 /// The rebuilt search screen (suggestions, history, grouped results). Default
 /// ON; Settings → Search can flip it back to the previous screen per device.
 const bool kSearchV2 = true;
+
+/// Every download produces one playable file (HLS segments are concatenated
+/// and remuxed into a single .mp4). Default ON; flag kept so the previous
+/// segmented behaviour stays reachable.
+const bool kSingleFileDownloads = true;
+
+/// Multi-select on the Downloads screen. Default ON.
+const bool kDownloadsMultiSelect = true;
 const bool kContinueWatchingRow = true;
 const bool kNewPlayerScreen = true;

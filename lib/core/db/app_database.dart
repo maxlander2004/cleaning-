@@ -229,6 +229,8 @@ class DownloadEntry {
     this.poster,
     this.thumbnail,
     this.payload = '{}',
+    this.resumeSegment = 0,
+    this.resumeOffset = 0,
   });
 
   final int? id;
@@ -258,6 +260,8 @@ class DownloadEntry {
   final String? poster;
   final String? thumbnail;
   final String payload;
+  final int resumeSegment;
+  final int resumeOffset;
 
   double get progress =>
       bytesTotal <= 0 ? 0 : (bytesDone / bytesTotal).clamp(0.0, 1.0);
@@ -282,6 +286,8 @@ class DownloadEntry {
     String? directory,
     String? poster,
     String? thumbnail,
+    int? resumeSegment,
+    int? resumeOffset,
   }) =>
       DownloadEntry(
         id: id ?? this.id,
@@ -307,6 +313,8 @@ class DownloadEntry {
         directory: directory ?? this.directory,
         poster: poster ?? this.poster,
         thumbnail: thumbnail ?? this.thumbnail,
+        resumeSegment: resumeSegment ?? this.resumeSegment,
+        resumeOffset: resumeOffset ?? this.resumeOffset,
       );
 
   Map<String, Object?> toRow() => {
@@ -333,6 +341,8 @@ class DownloadEntry {
         'poster': poster,
         'thumbnail': thumbnail,
         'payload': payload,
+        'resume_segment': resumeSegment,
+        'resume_offset': resumeOffset,
       };
 
   factory DownloadEntry.fromRow(Map<String, Object?> row) {
@@ -368,6 +378,8 @@ class DownloadEntry {
       poster: row['poster'] as String?,
       thumbnail: row['thumbnail'] as String?,
       payload: (row['payload'] as String?) ?? '{}',
+      resumeSegment: (row['resume_segment'] as int?) ?? 0,
+      resumeOffset: (row['resume_offset'] as int?) ?? 0,
     );
   }
 }
@@ -387,7 +399,7 @@ class AppDatabase {
     final path = await getDatabasesPath();
     final opened = await openDatabase(
       p.join(path, 'synthetiq.db'),
-      version: 7,
+      version: 8,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -467,7 +479,9 @@ class AppDatabase {
         directory TEXT,
         poster TEXT,
         thumbnail TEXT,
-        payload TEXT
+        payload TEXT,
+        resume_segment INTEGER DEFAULT 0,
+        resume_offset INTEGER DEFAULT 0
       )
     ''');
     await d.execute('''
@@ -486,6 +500,18 @@ class AppDatabase {
   }
 
   Future<void> _onUpgrade(Database d, int oldVersion, int newVersion) async {
+    if (oldVersion < 8) {
+      for (final col in [
+        'ALTER TABLE downloads ADD COLUMN resume_segment INTEGER DEFAULT 0',
+        'ALTER TABLE downloads ADD COLUMN resume_offset INTEGER DEFAULT 0',
+      ]) {
+        try {
+          await d.execute(col);
+        } on Object {
+          // Column may already exist; ignore.
+        }
+      }
+    }
     if (oldVersion < 2) {
       try {
         await d.execute('ALTER TABLE modules ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0');

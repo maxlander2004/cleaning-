@@ -20,6 +20,7 @@ dependencies:
   path_provider: ^2.1.4
   archive: ^3.6.1
   crypto: ^3.0.5
+  encrypt: ^5.0.3
   pub_semver: ^2.1.4
   connectivity_plus: ^6.1.0
   flutter_foreground_task: ^8.17.0
@@ -44,6 +45,9 @@ dependencies:
   url_launcher: ^6.3.1
   open_file: ^3.5.10
   intl: ^0.19.0
+  # Maintained community fork of the retired ffmpeg_kit; used only to remux
+  # a concatenated .ts into a single .mp4 (stream copy, no re-encode).
+  ffmpeg_kit_flutter_new_min: ^4.0.0
 
   # The download folder is chosen with the phone's own folder picker (SAF)
   # instead of a typed path, so downloads land where the user expects without
