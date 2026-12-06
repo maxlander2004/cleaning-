@@ -649,8 +649,16 @@ class AppState extends ChangeNotifier {
   bool get updateIndicator =>
       kUpdateIndicator && settings['update.indicator'] != '0';
 
-  /// Safe resume: never discard a partial download unless the user asks.
-  bool get safeResume => kSafeResume && settings['downloads.safeResume'] != '0';
+    /// Safe resume: never discard a partial download unless the user asks.
+  bool get safeResume =>
+      kSafeResume && settings['downloads.safeResume'] != '0';
+
+  /// Redesigned title details page.
+  bool get detailsV2 => kDetailsV2 && settings['details.v2'] != '0';
+
+  /// Unified audio/subtitle track sheet in the player.
+  bool get playerTrackSheet =>
+      kPlayerTrackSheet && settings['player.trackSheet'] != '0';
 
   bool get advancedSearch => settings['search.advanced'] != '0';
   bool get searchSuggestions => settings['search.suggestions'] != '0';

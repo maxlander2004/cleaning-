@@ -29,7 +29,11 @@ class _DetailScreenState extends State<DetailScreen> {
   bool _busy = false;
   String? _error;
   bool _selectionMode = false;
-  final Set<int> _selectedEpisodes = <int>{};
+  final Set<String> _selectedEpisodeIds = <String>{};
+  int _selectedSeason = 0;
+  int _rangeIndex = 0;
+  bool _overviewExpanded = false;
+  String? _dragAnchorId;
 
   @override
   void initState() {
@@ -46,6 +50,12 @@ class _DetailScreenState extends State<DetailScreen> {
       setState(() {
         _detail = detail;
         _loading = false;
+        if (detail.episodes.isNotEmpty) {
+          final s = detail.episodes.first.season;
+          _selectedSeason = s <= 0 ? 1 : s;
+        } else {
+          _selectedSeason = 1;
+        }
       });
     } on ModuleRuntimeException catch (error) {
       if (!mounted) return;
@@ -62,12 +72,97 @@ class _DetailScreenState extends State<DetailScreen> {
     }
   }
 
+  // ---- helpers ----
+
+  List<int> get _seasons {
+    final detail = _detail;
+    if (detail == null) return const [];
+    final set = <int>{};
+    for (final e in detail.episodes) {
+      set.add(e.season <= 0 ? 1 : e.season);
+    }
+    final list = set.toList()..sort();
+    return list.isEmpty ? const [1] : list;
+  }
+
+  List<Episode> _seasonEpisodes(int season) {
+    final detail = _detail;
+    if (detail == null) return const [];
+    return detail.episodes
+        .where((e) => (e.season <= 0 ? 1 : e.season) == season)
+        .toList();
+  }
+
+  bool _hasRanges(List<Episode> eps) => eps.length > 50;
+
+  List<Episode> _visibleEpisodes(MediaDetail detail) {
+    final seasonEps = _seasonEpisodes(_selectedSeason);
+    if (!_hasRanges(seasonEps)) return seasonEps;
+    final start = _rangeIndex * 50;
+    final end = (start + 50).clamp(0, seasonEps.length);
+    if (start >= seasonEps.length) return const [];
+    return seasonEps.sublist(start, end);
+  }
+
+  List<String> _rangeLabels(List<Episode> eps) {
+    if (eps.length <= 50) return const [];
+    final count = (eps.length / 50).ceil();
+    final labels = <String>[];
+    for (var i = 0; i < count; i++) {
+      final s = i * 50 + 1;
+      final e = ((i + 1) * 50).clamp(0, eps.length);
+      labels.add('$s-$e');
+    }
+    return labels;
+  }
+
+  DownloadEntry? _downloadEntryFor(Episode episode) {
+    final state = context.read<AppState>();
+    final key = '${widget.module.moduleId}:${widget.item.id}:${episode.id}';
+    for (final e in state.downloadList) {
+      if (e.key == key) return e;
+    }
+    return null;
+  }
+
+  bool _isUnavailable(Episode episode) {
+    final e = _downloadEntryFor(episode);
+    if (e == null) return false;
+    return e.status == 'done' ||
+        e.status == 'queued' ||
+        e.status == 'running' ||
+        e.status == 'paused';
+  }
+
+  String _episodeNumberLabel(Episode episode, int fallback) {
+    if (episode.number > 0) return '${episode.number}';
+    return '$fallback';
+  }
+
+  String _displayTitle(Episode episode, int fallbackNumber) {
+    var t = episode.title.trim();
+    final code = RegExp(r'^S\d+E\d+$', caseSensitive: false).hasMatch(t) ||
+        t == episode.label;
+    if (code || t.isEmpty) {
+      return 'Episode ${episode.number > 0 ? episode.number : fallbackNumber}';
+    }
+    return t;
+  }
+
+  // ---- play/download (unchanged logic) ----
+
   Future<void> _play(Episode? episode) async {
     final state = context.read<AppState>();
     setState(() => _busy = true);
     try {
       final runtime = await state.runtimeFor(widget.module);
       final rawSources = await runtime.sources(widget.item, episode: episode);
+      if (!mounted) return;
+      setState(() => _busy = false);
+      if (rawSources.isEmpty) {
+        showSnack(context, 'The module returned no playable sources.');
+        return;
+      }
       final sources = List<StreamSource>.from(rawSources)
         ..sort((a, b) {
           final aFailed = state.failedPlaybackHosts.contains(Uri.tryParse(a.url)?.host);
@@ -75,12 +170,6 @@ class _DetailScreenState extends State<DetailScreen> {
           if (aFailed != bFailed) return aFailed ? 1 : -1;
           return 0;
         });
-      if (!mounted) return;
-      setState(() => _busy = false);
-      if (sources.isEmpty) {
-        showSnack(context, 'The module returned no playable sources.');
-        return;
-      }
       final chosen = await _pickSource(sources);
       if (chosen == null || !mounted) return;
       final epIndex = episode == null
@@ -129,8 +218,6 @@ class _DetailScreenState extends State<DetailScreen> {
   }
 
   Future<StreamSource?> _pickSource(List<StreamSource> sources, {int maxBytes = 0}) {
-    // For HLS master playlists, expose common quality variants so the user
-    // can pick a lower (smaller) stream instead of always taking the top one.
     final expanded = <StreamSource>[];
     for (final source in sources) {
       expanded.add(source);
@@ -199,7 +286,11 @@ class _DetailScreenState extends State<DetailScreen> {
         break;
       }
     }
-    if (existing != null && (existing.status == 'queued' || existing.status == 'running' || existing.status == 'paused' || existing.status == 'done')) {
+    if (existing != null &&
+        (existing.status == 'queued' ||
+            existing.status == 'running' ||
+            existing.status == 'paused' ||
+            existing.status == 'done')) {
       if (!mounted) return;
       final msg = existing.status == 'done' ? 'Already downloaded' : 'Already in your downloads';
       ScaffoldMessenger.of(context).showSnackBar(
@@ -247,9 +338,7 @@ class _DetailScreenState extends State<DetailScreen> {
     }
   }
 
-  Future<StreamSource?> _bestDownloadSource(
-    List<StreamSource> sources,
-  ) async {
+  Future<StreamSource?> _bestDownloadSource(List<StreamSource> sources) async {
     if (sources.isEmpty) return null;
     final probed = await Future.wait(
       sources.map((source) async {
@@ -267,7 +356,6 @@ class _DetailScreenState extends State<DetailScreen> {
         if (entry.source.quality.toLowerCase().contains(q)) return entry.source;
       }
     }
-    // Otherwise pick the smallest known source.
     StreamSource? best;
     int bestSize = -1;
     for (final entry in pool) {
@@ -279,15 +367,17 @@ class _DetailScreenState extends State<DetailScreen> {
     return best ?? pool.first.source;
   }
 
-  Future<void> _downloadAll() => _downloadBulk(
-        List<int>.generate(_detail?.episodes.length ?? 0, (i) => i),
-      );
+  Future<void> _downloadAll() => _downloadBulk(_detail?.episodes ?? const []);
 
-  Future<void> _downloadSelected() =>
-      _downloadBulk(_selectedEpisodes.toList()..sort());
+  Future<void> _downloadSelected() {
+    final detail = _detail;
+    if (detail == null) return Future.value();
+    final selected = detail.episodes
+        .where((e) => _selectedEpisodeIds.contains(e.id))
+        .toList();
+    return _downloadBulk(selected);
+  }
 
-  /// Prefer a source whose label already matches [quality]; otherwise prefer
-  /// an HLS source, whose master playlist can serve the requested rendition.
   StreamSource _sourceForQuality(List<StreamSource> sources, String quality) {
     final target = quality.toLowerCase();
     if (target != 'auto' && target != 'best') {
@@ -304,8 +394,6 @@ class _DetailScreenState extends State<DetailScreen> {
     return sources.first;
   }
 
-  /// One quality choice for the whole batch, so 200 episodes do not prompt
-  /// 200 times.
   Future<String?> _chooseBulkQuality(int count) async {
     final preset = context.read<AppState>().defaultQuality;
     const choices = <String>['320', '480', '720', '1080', 'auto'];
@@ -349,13 +437,13 @@ class _DetailScreenState extends State<DetailScreen> {
     );
   }
 
-  Future<void> _downloadBulk(List<int> indices) async {
+  Future<void> _downloadBulk(List<Episode> episodes) async {
     final detail = _detail;
     final state = context.read<AppState>();
-    if (detail == null || indices.isEmpty) return;
+    if (detail == null || episodes.isEmpty) return;
     if (!await state.ensureDownloadLocation(context) || !mounted) return;
 
-    final quality = await _chooseBulkQuality(indices.length);
+    final quality = await _chooseBulkQuality(episodes.length);
     if (quality == null || !mounted) return;
     await state.setSetting('defaultQuality', quality);
     if (!mounted) return;
@@ -366,9 +454,7 @@ class _DetailScreenState extends State<DetailScreen> {
     var already = 0;
     try {
       final runtime = await state.runtimeFor(widget.module);
-      for (final index in indices) {
-        if (index < 0 || index >= detail.episodes.length) continue;
-        final episode = detail.episodes[index];
+      for (final episode in episodes) {
         final key = '${widget.module.moduleId}:${widget.item.id}:${episode.id}';
         final exists = state.downloadList.any((e) =>
             e.key == key &&
@@ -400,7 +486,7 @@ class _DetailScreenState extends State<DetailScreen> {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _selectedEpisodes.clear();
+        _selectedEpisodeIds.clear();
         _selectionMode = false;
       });
       final label = quality == 'auto' ? 'best available' : '${quality}p';
@@ -410,7 +496,7 @@ class _DetailScreenState extends State<DetailScreen> {
             ? '$already already downloaded.'
             : 'Queued $queued episodes at $label.'
                 '${skipped > 0 ? ' $skipped had no source.' : ''}'
-                '${already > 0 ? ' $already already downloaded.' : ''}',
+                '${already > 0 ? ' $already already downloaded or queued.' : ''}',
       );
     } on Object catch (error) {
       if (!mounted) return;
@@ -419,12 +505,587 @@ class _DetailScreenState extends State<DetailScreen> {
     }
   }
 
+  void _toggleSelectMode() {
+    setState(() {
+      _selectionMode = !_selectionMode;
+      if (!_selectionMode) _selectedEpisodeIds.clear();
+      if (_selectionMode) _dragAnchorId = null;
+    });
+  }
+
+  void _selectAllVisible(List<Episode> visible) {
+    setState(() {
+      final available = visible.where((e) => !_isUnavailable(e)).toList();
+      final allSelected = available.isNotEmpty &&
+          available.every((e) => _selectedEpisodeIds.contains(e.id));
+      if (allSelected) {
+        for (final e in available) {
+          _selectedEpisodeIds.remove(e.id);
+        }
+      } else {
+        for (final e in available) {
+          _selectedEpisodeIds.add(e.id);
+        }
+      }
+    });
+  }
+
+  void _invertVisible(List<Episode> visible) {
+    setState(() {
+      for (final e in visible) {
+        if (_isUnavailable(e)) continue;
+        if (_selectedEpisodeIds.contains(e.id)) {
+          _selectedEpisodeIds.remove(e.id);
+        } else {
+          _selectedEpisodeIds.add(e.id);
+        }
+      }
+    });
+  }
+
+  void _selectNotDownloaded(List<Episode> visible) {
+    setState(() {
+      for (final e in visible) {
+        if (_isUnavailable(e)) continue;
+        _selectedEpisodeIds.add(e.id);
+      }
+    });
+  }
+
+  void _selectRangeDialog(List<Episode> visible) {
+    if (visible.isEmpty) return;
+    int start = 0;
+    int end = visible.length - 1;
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: const Text('Select range'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DropdownButton<int>(
+                value: start,
+                items: List.generate(
+                  visible.length,
+                  (i) => DropdownMenuItem(value: i, child: Text('${i + 1}')),
+                ),
+                onChanged: (v) => setD(() => start = v ?? 0),
+              ),
+              DropdownButton<int>(
+                value: end,
+                items: List.generate(
+                  visible.length,
+                  (i) => DropdownMenuItem(value: i, child: Text('${i + 1}')),
+                ),
+                onChanged: (v) => setD(() => end = v ?? visible.length - 1),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () {
+                final lo = start < end ? start : end;
+                final hi = start < end ? end : start;
+                setState(() {
+                  for (var i = lo; i <= hi; i++) {
+                    final e = visible[i];
+                    if (!_isUnavailable(e)) _selectedEpisodeIds.add(e.id);
+                  }
+                });
+                Navigator.pop(ctx);
+              },
+              child: const Text('Select'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _selectToHere(Episode target, List<Episode> visible) {
+    final ids = visible.map((e) => e.id).toList();
+    final anchorIdx = _dragAnchorId == null
+        ? -1
+        : ids.indexOf(_dragAnchorId!);
+    final targetIdx = ids.indexOf(target.id);
+    if (anchorIdx < 0 || targetIdx < 0) {
+      setState(() => _dragAnchorId = target.id);
+      return;
+    }
+    final lo = anchorIdx < targetIdx ? anchorIdx : targetIdx;
+    final hi = anchorIdx < targetIdx ? targetIdx : anchorIdx;
+    setState(() {
+      for (var i = lo; i <= hi; i++) {
+        final e = visible[i];
+        if (!_isUnavailable(e)) _selectedEpisodeIds.add(e.id);
+      }
+      _dragAnchorId = target.id;
+    });
+  }
+
+  // ---- build ----
+
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
+    if (!state.detailsV2) return _buildLegacy(context, state);
+
     final saved = state.isSaved(widget.module.moduleId, widget.item.id);
     final detail = _detail;
 
+    return PopScope(
+      canPop: !_selectionMode,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _selectionMode) {
+          setState(() {
+            _selectionMode = false;
+            _selectedEpisodeIds.clear();
+          });
+        }
+      },
+      child: Scaffold(
+        appBar: _selectionMode
+            ? null
+            : AppBar(
+                title: Text(widget.item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                actions: [
+                  IconButton(
+                    tooltip: saved ? 'Remove from library' : 'Save to library',
+                    icon: Icon(saved ? Icons.bookmark : Icons.bookmark_border),
+                    onPressed: () async {
+                      if (saved) {
+                        final entry = state.library.firstWhere(
+                          (e) => e.key == '${widget.module.moduleId}:${widget.item.id}',
+                        );
+                        await state.removeFromLibrary(entry);
+                      } else {
+                        await state.saveToLibrary(
+                          moduleId: widget.module.moduleId,
+                          item: widget.item,
+                        );
+                      }
+                    },
+                  ),
+                ],
+              ),
+        body: Stack(
+          children: [
+            if (_loading)
+              const Center(child: CircularProgressIndicator())
+            else if (_error != null)
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: NoticeCard(title: 'This build cannot open the title', body: _error!),
+              )
+            else if (detail == null)
+              const SizedBox.shrink()
+            else
+              _buildV2Body(context, state, detail),
+            if (_busy)
+              Positioned.fill(
+                child: Container(
+                  color: Colors.black54,
+                  alignment: Alignment.center,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: const [
+                      CircularProgressIndicator(),
+                      SizedBox(height: 12),
+                      Text('Loading…', style: TextStyle(color: Colors.white70)),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+        bottomNavigationBar: _selectionMode
+            ? SafeArea(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surface,
+                    border: Border(top: BorderSide(color: Colors.white12)),
+                  ),
+                  child: Row(
+                    children: [
+                      FilledButton.icon(
+                        onPressed: _busy || _selectedEpisodeIds.isEmpty
+                            ? null
+                            : _downloadSelected,
+                        icon: const Icon(Icons.download),
+                        label: Text('Download ${_selectedEpisodeIds.length}'),
+                      ),
+                      const Spacer(),
+                    ],
+                  ),
+                ),
+              )
+            : null,
+      ),
+    );
+  }
+
+  Widget _buildV2Body(BuildContext context, AppState state, MediaDetail detail) {
+    final visible = _visibleEpisodes(detail);
+    final seasonEps = _seasonEpisodes(_selectedSeason);
+    final rangeLabels = _rangeLabels(seasonEps);
+
+    // play label with progress
+    String playLabel = 'Play S1E1';
+    final cw = state.continueWatching
+        .where((e) => e.moduleId == widget.module.moduleId && e.itemId == widget.item.id)
+        .toList();
+    if (cw.isNotEmpty) {
+      final e = cw.first;
+      final s = e.season ?? 1;
+      final n = e.episodeNumber ?? 1;
+      playLabel = 'Continue S${s}E${n.toString().padLeft(2, '0')}';
+    } else if (detail.episodes.isNotEmpty) {
+      final first = detail.episodes.first;
+      final s = first.season <= 0 ? 1 : first.season;
+      final n = first.number > 0 ? first.number : 1;
+      playLabel = 'Play S${s}E${n.toString().padLeft(2, '0')}';
+    }
+
+    final allVisibleAvailable = visible
+        .where((e) => !_isUnavailable(e))
+        .toList();
+    final allSelected = allVisibleAvailable.isNotEmpty &&
+        allVisibleAvailable.every((e) => _selectedEpisodeIds.contains(e.id));
+
+    return CustomScrollView(
+      slivers: [
+        if (_selectionMode)
+          SliverAppBar(
+            pinned: true,
+            leading: IconButton(
+              icon: const Icon(Icons.close),
+              onPressed: () => setState(() {
+                _selectionMode = false;
+                _selectedEpisodeIds.clear();
+              }),
+            ),
+            title: Text('${_selectedEpisodeIds.length} selected'),
+            actions: [
+              TextButton(
+                onPressed: () => _selectAllVisible(visible),
+                child: Text(allSelected ? 'Deselect all' : 'Select all'),
+              ),
+              PopupMenuButton<String>(
+                onSelected: (v) {
+                  switch (v) {
+                    case 'range':
+                      _selectRangeDialog(visible);
+                      break;
+                    case 'unwatched':
+                      _selectNotDownloaded(visible);
+                      break;
+                    case 'notDownloaded':
+                      _selectNotDownloaded(visible);
+                      break;
+                    case 'invert':
+                      _invertVisible(visible);
+                      break;
+                  }
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'range', child: Text('Select range…')),
+                  PopupMenuItem(value: 'unwatched', child: Text('Select unwatched')),
+                  PopupMenuItem(value: 'notDownloaded', child: Text('Select not downloaded')),
+                  PopupMenuItem(value: 'invert', child: Text('Invert selection')),
+                ],
+              ),
+            ],
+          ),
+        // header
+        SliverToBoxAdapter(
+          child: SizedBox(
+            height: 200,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (detail.backdrop != null && detail.backdrop!.isNotEmpty)
+                  Image.network(
+                    detail.backdrop!,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => _placeholder(),
+                  )
+                else
+                  _placeholder(),
+                Container(
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Colors.transparent, Colors.black87],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  detail.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  [
+                    if (detail.year != null) 'MovieDB ${detail.year}',
+                    widget.module.name,
+                    detail.episodes.isEmpty
+                        ? 'film'
+                        : '${detail.episodes.length} episodes',
+                  ].join('  ·  '),
+                  style: const TextStyle(color: Colors.white54, fontSize: 12.5),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (detail.overview != null && detail.overview!.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    detail.overview!,
+                    maxLines: _overviewExpanded ? null : 3,
+                    overflow: _overviewExpanded
+                        ? TextOverflow.visible
+                        : TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white70,
+                      height: 1.45,
+                      fontSize: 13.5,
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: () => setState(() => _overviewExpanded = !_overviewExpanded),
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        _overviewExpanded ? 'Less' : 'More',
+                        style: const TextStyle(color: Color(0xFF4C8DFF), fontSize: 12.5),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: _busy ? null : () => _play(detail.episodes.isEmpty ? null : detail.episodes.first),
+                    icon: const Icon(Icons.play_arrow),
+                    label: Text(playLabel, overflow: TextOverflow.ellipsis),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton.icon(
+                  onPressed: _busy ? null : _downloadAll,
+                  icon: const Icon(Icons.download_outlined),
+                  label: const Text('Download'),
+                ),
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: 'Select episodes',
+                  icon: Icon(_selectionMode ? Icons.close : Icons.checklist),
+                  onPressed: _toggleSelectMode,
+                ),
+              ],
+            ),
+          ),
+        ),
+        // season chips
+        if (_seasons.length > 1 || _seasonEpisodes(_selectedSeason).length > 50)
+          SliverToBoxAdapter(
+            child: SizedBox(
+              height: 44,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                itemCount: _seasons.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (ctx, i) {
+                  final s = _seasons[i];
+                  final selected = s == _selectedSeason;
+                  return ChoiceChip(
+                    label: Text('Season $s'),
+                    selected: selected,
+                    onSelected: (_) => setState(() {
+                      _selectedSeason = s;
+                      _rangeIndex = 0;
+                      _dragAnchorId = null;
+                    }),
+                  );
+                },
+              ),
+            ),
+          ),
+        // range chips
+        if (_hasRanges(seasonEps))
+          SliverToBoxAdapter(
+            child: SizedBox(
+              height: 40,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                itemCount: rangeLabels.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (ctx, i) {
+                  return ChoiceChip(
+                    label: Text(rangeLabels[i]),
+                    selected: i == _rangeIndex,
+                    onSelected: (_) => setState(() => _rangeIndex = i),
+                  );
+                },
+              ),
+            ),
+          ),
+        // episode list
+        SliverList.builder(
+          itemCount: visible.length,
+          itemBuilder: (ctx, i) {
+            final episode = visible[i];
+            final fallbackNumber = i + 1 + (_rangeIndex * 50);
+            final numLabel = _episodeNumberLabel(episode, fallbackNumber);
+            final title = _displayTitle(episode, fallbackNumber);
+            final entry = _downloadEntryFor(episode);
+            final unavailable = _isUnavailable(episode);
+
+            return Opacity(
+              opacity: unavailable ? 0.5 : 1.0,
+              child: ListTile(
+                leading: _selectionMode
+                    ? Checkbox(
+                        value: _selectedEpisodeIds.contains(episode.id) || unavailable,
+                        onChanged: unavailable
+                            ? null
+                            : (v) {
+                                setState(() {
+                                  if (v == true) {
+                                    _selectedEpisodeIds.add(episode.id);
+                                  } else {
+                                    _selectedEpisodeIds.remove(episode.id);
+                                  }
+                                  _dragAnchorId = episode.id;
+                                });
+                              },
+                      )
+                    : SizedBox(
+                        width: 40,
+                        child: Center(
+                          child: Container(
+                            width: 32,
+                            alignment: Alignment.center,
+                            child: Text(
+                              numLabel,
+                              style: const TextStyle(color: Colors.white38),
+                            ),
+                          ),
+                        ),
+                      ),
+                title: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: (episode.overview != null && episode.overview!.isNotEmpty)
+                    ? Text(
+                        episode.overview!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 11, color: Colors.white38),
+                      )
+                    : null,
+                trailing: _selectionMode
+                    ? null
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: 'Download',
+                            icon: Icon(
+                              entry == null
+                                  ? Icons.download_outlined
+                                  : entry.status == 'done'
+                                      ? Icons.check_circle
+                                      : Icons.downloading,
+                              size: 20,
+                            ),
+                            onPressed: _busy ? null : () => _downloadEpisode(episode),
+                          ),
+                          IconButton(
+                            tooltip: 'Play',
+                            icon: const Icon(Icons.play_circle_outline, size: 20),
+                            onPressed: _busy ? null : () => _play(episode),
+                          ),
+                        ],
+                      ),
+                onTap: _busy
+                    ? null
+                    : _selectionMode
+                        ? (unavailable
+                            ? null
+                            : () => setState(() {
+                                  if (_selectedEpisodeIds.contains(episode.id)) {
+                                    _selectedEpisodeIds.remove(episode.id);
+                                  } else {
+                                    _selectedEpisodeIds.add(episode.id);
+                                  }
+                                  _dragAnchorId = episode.id;
+                                }))
+                        : () => _play(episode),
+                onLongPress: () {
+                  if (!_selectionMode) {
+                    setState(() {
+                      _selectionMode = true;
+                      if (!unavailable) _selectedEpisodeIds.add(episode.id);
+                      _dragAnchorId = episode.id;
+                    });
+                  } else {
+                    _selectToHere(episode, visible);
+                  }
+                },
+              ),
+            );
+          },
+        ),
+        const SliverToBoxAdapter(child: SizedBox(height: 24)),
+      ],
+    );
+  }
+
+  Widget _placeholder() {
+    return Container(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          colors: [Color(0xFF1a1a2e), Color(0xFF16213e)],
+        ),
+      ),
+    );
+  }
+
+  // ---- legacy build ----
+
+  Widget _buildLegacy(BuildContext context, AppState state) {
+    final saved = state.isSaved(widget.module.moduleId, widget.item.id);
+    final detail = _detail;
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -452,139 +1113,135 @@ class _DetailScreenState extends State<DetailScreen> {
         children: [
           ListView(
             padding: const EdgeInsets.only(bottom: 28),
-        children: [
-          if (detail?.backdrop != null)
-            AspectRatio(
-              aspectRatio: 16 / 9,
-              child: Image.network(
-                detail!.backdrop!,
-                fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => const SizedBox.shrink(),
-              ),
-            ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  widget.item.title,
-                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
+            children: [
+              if (detail?.backdrop != null)
+                AspectRatio(
+                  aspectRatio: 16 / 9,
+                  child: Image.network(
+                    detail!.backdrop!,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                  ),
                 ),
-                const SizedBox(height: 6),
-                Text(
-                  [
-                    if (detail?.year != null) '${detail!.year}',
-                    widget.module.name,
-                    if (detail != null)
-                      detail.episodes.isEmpty
-                          ? 'film'
-                          : '${detail.episodes.length} episodes',
-                  ].join('  ·  '),
-                  style: const TextStyle(color: Colors.white54, fontSize: 12.5),
-                ),
-                if (detail?.overview != null && detail!.overview!.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    detail.overview!,
-                    style: const TextStyle(
-                      color: Colors.white70,
-                      height: 1.45,
-                      fontSize: 13.5,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(height: 14),
-          if (_loading)
-            const Padding(
-              padding: EdgeInsets.all(32),
-              child: Center(child: CircularProgressIndicator()),
-            )
-          else if (_error != null)
-            NoticeCard(title: 'This build cannot open the title', body: _error!)
-          else if (detail == null || detail.episodes.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: FilledButton.icon(
-                onPressed: _busy ? null : () => _play(null),
-                icon: const Icon(Icons.play_arrow),
-                label: const Text('Play'),
-              ),
-            )
-          else ...[
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  FilledButton.icon(
-                    onPressed: _busy ? null : () => _play(detail.episodes.first),
-                    icon: const Icon(Icons.play_arrow),
-                    label: const Text('Play first'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: _busy ? null : _downloadAll,
-                    icon: const Icon(Icons.download_outlined),
-                    label: const Text('Download all'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: () => setState(() {
-                      _selectionMode = !_selectionMode;
-                      if (!_selectionMode) _selectedEpisodes.clear();
-                    }),
-                    icon: Icon(_selectionMode ? Icons.close : Icons.checklist),
-                    label: Text(_selectionMode ? 'Cancel' : 'Select'),
-                  ),
-                ],
-              ),
-            ),
-            if (_selectionMode) ...[
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    TextButton(
-                      onPressed: () => setState(() {
-                        if (_selectedEpisodes.length == detail.episodes.length) {
-                          _selectedEpisodes.clear();
-                        } else {
-                          _selectedEpisodes
-                            ..clear()
-                            ..addAll(List.generate(detail.episodes.length, (i) => i));
-                        }
-                      }),
-                      child: Text(
-                        _selectedEpisodes.length == detail.episodes.length
-                            ? 'Deselect all'
-                            : 'Select all',
+                    Text(
+                      widget.item.title,
+                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      [
+                        if (detail?.year != null) '${detail!.year}',
+                        widget.module.name,
+                        if (detail != null)
+                          detail.episodes.isEmpty
+                              ? 'film'
+                              : '${detail.episodes.length} episodes',
+                      ].join('  ·  '),
+                      style: const TextStyle(color: Colors.white54, fontSize: 12.5),
+                    ),
+                    if (detail?.overview != null && detail!.overview!.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        detail.overview!,
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          height: 1.45,
+                          fontSize: 13.5,
+                        ),
                       ),
-                    ),
-                    FilledButton.icon(
-                      onPressed: _busy || _selectedEpisodes.isEmpty
-                          ? null
-                          : _downloadSelected,
-                      icon: const Icon(Icons.download),
-                      label: Text('Download (${_selectedEpisodes.length})'),
-                    ),
+                    ],
                   ],
                 ),
               ),
+              const SizedBox(height: 14),
+              if (_loading)
+                const Padding(
+                  padding: EdgeInsets.all(32),
+                  child: Center(child: CircularProgressIndicator()),
+                )
+              else if (_error != null)
+                NoticeCard(title: 'This build cannot open the title', body: _error!)
+              else if (detail == null || detail.episodes.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: FilledButton.icon(
+                    onPressed: _busy ? null : () => _play(null),
+                    icon: const Icon(Icons.play_arrow),
+                    label: const Text('Play'),
+                  ),
+                )
+              else ...[
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.icon(
+                        onPressed: _busy ? null : () => _play(detail.episodes.first),
+                        icon: const Icon(Icons.play_arrow),
+                        label: const Text('Play first'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: _busy ? null : _downloadAll,
+                        icon: const Icon(Icons.download_outlined),
+                        label: const Text('Download all'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: _toggleSelectMode,
+                        icon: Icon(_selectionMode ? Icons.close : Icons.checklist),
+                        label: Text(_selectionMode ? 'Cancel' : 'Select'),
+                      ),
+                    ],
+                  ),
+                ),
+                if (_selectionMode) ...[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        TextButton(
+                          onPressed: () => setState(() {
+                            if (_selectedEpisodeIds.length == detail.episodes.length) {
+                              _selectedEpisodeIds.clear();
+                            } else {
+                              _selectedEpisodeIds
+                                ..clear()
+                                ..addAll(detail.episodes.map((e) => e.id));
+                            }
+                          }),
+                          child: Text(
+                            _selectedEpisodeIds.length == detail.episodes.length
+                                ? 'Deselect all'
+                                : 'Select all',
+                          ),
+                        ),
+                        FilledButton.icon(
+                          onPressed: _busy || _selectedEpisodeIds.isEmpty
+                              ? null
+                              : _downloadSelected,
+                          icon: const Icon(Icons.download),
+                          label: Text('Download (${_selectedEpisodeIds.length})'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                ..._seasonGroups(detail.episodes),
+              ],
+              const SizedBox(height: 10),
             ],
-            const SectionHeader('Episodes'),
-            ..._seasonGroups(detail.episodes),
-          ],
-          const SizedBox(height: 10),
-        ],
-      ),
+          ),
           if (_busy)
             Positioned.fill(
               child: Container(
@@ -595,8 +1252,7 @@ class _DetailScreenState extends State<DetailScreen> {
                   children: const [
                     CircularProgressIndicator(),
                     SizedBox(height: 12),
-                    Text('Loading…',
-                        style: TextStyle(color: Colors.white70)),
+                    Text('Loading…', style: TextStyle(color: Colors.white70)),
                   ],
                 ),
               ),
@@ -613,7 +1269,6 @@ class _DetailScreenState extends State<DetailScreen> {
       groups.putIfAbsent(season, () => <int>[]).add(i);
     }
     final widgets = <Widget>[];
-    // If only one season, skip header noise.
     final showSeasonHeaders = groups.length > 1;
     for (final season in (groups.keys.toList()..sort())) {
       if (showSeasonHeaders) {
@@ -626,13 +1281,13 @@ class _DetailScreenState extends State<DetailScreen> {
             dense: true,
             leading: _selectionMode
                 ? Checkbox(
-                    value: _selectedEpisodes.contains(index),
+                    value: _selectedEpisodeIds.contains(episode.id),
                     onChanged: (value) {
                       setState(() {
                         if (value == true) {
-                          _selectedEpisodes.add(index);
+                          _selectedEpisodeIds.add(episode.id);
                         } else {
-                          _selectedEpisodes.remove(index);
+                          _selectedEpisodeIds.remove(episode.id);
                         }
                       });
                     },
@@ -668,10 +1323,10 @@ class _DetailScreenState extends State<DetailScreen> {
                 ? null
                 : _selectionMode
                     ? () => setState(() {
-                          if (_selectedEpisodes.contains(index)) {
-                            _selectedEpisodes.remove(index);
+                          if (_selectedEpisodeIds.contains(episode.id)) {
+                            _selectedEpisodeIds.remove(episode.id);
                           } else {
-                            _selectedEpisodes.add(index);
+                            _selectedEpisodeIds.add(episode.id);
                           }
                         })
                     : () => _play(episode),

@@ -163,6 +163,21 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       _duration = v;
       if (mounted) setState(() {});
     }));
+    _subs.add(_player.stream.tracks.listen((tracks) {
+      if (!mounted) return;
+      setState(() {
+        _audioTracks
+          ..clear()
+          ..addAll(tracks.audio.where((t) => t.id != 'auto' && t.id != 'no'));
+        final existing = _subtitleTracks.map((t) => t.id).toSet();
+        for (final t in tracks.subtitle) {
+          if (t.id == 'auto' || t.id == 'no') continue;
+          if (existing.contains(t.id)) continue;
+          _subtitleTracks.add(t);
+          existing.add(t.id);
+        }
+      });
+    }));
     _subs.add(_player.stream.error.listen((m) {
       if (!mounted) return;
       unawaited(_handlePlaybackError(m));
@@ -210,6 +225,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   Future<void> _applyMpvOptions() async {
     final opts = <String, String>{
+      'sub-visibility': 'yes',
+      'sub-color': '#FFFFFF',
+      'sub-border-color': '#000000',
+      'sub-border-size': '3',
       'network-timeout': '30',
       'stream-lavf-o':
           'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=4xx,5xx,reconnect_delay_max=5,reconnect_max_retries=5',
@@ -225,6 +244,12 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         print('mpv option ${entry.key} not accepted: $e');
       }
     }
+  }
+
+  Future<void> _applySubtitleDefaults() async {
+    try {
+      await (_player.platform as dynamic)?.setProperty('sub-visibility', 'yes');
+    } catch (_) {}
   }
 
   Future<void> _handlePlaybackError(String message) async {
@@ -355,10 +380,17 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       );
       _subtitleTracks
         ..clear()
-        ..addAll(_source.subtitles.map(SubtitleTrack.uri));
+        ..addAll(_source.subtitles.map((u) {
+          final name = Uri.tryParse(u)?.pathSegments.isNotEmpty == true
+              ? Uri.parse(u).pathSegments.last
+              : u;
+          return SubtitleTrack.uri(u, title: name);
+        }));
       _audioTracks
         ..clear()
-        ..addAll(_player.state.tracks.audio);
+        ..addAll(_player.state.tracks.audio.where((t) => t.id != 'auto' && t.id != 'no'));
+      // Apply readable subtitle defaults.
+      _applySubtitleDefaults();
     } on Object catch (error) {
       if (!mounted) return;
       setState(() {
@@ -382,6 +414,14 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       }
       final chosen = sources.first;
       _source = chosen;
+      _subtitleTracks
+        ..clear()
+        ..addAll(chosen.subtitles.map((u) {
+          final name = Uri.tryParse(u)?.pathSegments.isNotEmpty == true
+              ? Uri.parse(u).pathSegments.last
+              : u;
+          return SubtitleTrack.uri(u, title: name);
+        }));
       final resume = await _state.resumeFor(
         widget.module.moduleId,
         '${_currentItem.id}:${_episodes[newIndex].id}',
@@ -650,6 +690,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                     });
                   },
                   onSubtitleTap: () {},
+                  playerTrackSheet: _state.playerTrackSheet,
                   onSkipIntro: _skipIntro,
                   autoplayNext: _autoplayNext,
                   onAutoplayChanged: (v) => unawaited(_setAutoplay(v)),

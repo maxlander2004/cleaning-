@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:screen_brightness/screen_brightness.dart';
@@ -49,6 +50,7 @@ class SynthetiqControls extends StatefulWidget {
     required this.onLockChanged,
     required this.onAspectRatioTap,
     required this.onSubtitleTap,
+    this.playerTrackSheet = true,
     required this.onSkipIntro,
     required this.autoplayNext,
     required this.onAutoplayChanged,
@@ -73,6 +75,7 @@ class SynthetiqControls extends StatefulWidget {
   final ValueChanged<bool> onLockChanged;
   final VoidCallback onAspectRatioTap;
   final VoidCallback onSubtitleTap;
+  final bool playerTrackSheet;
   final VoidCallback onSkipIntro;
   final bool autoplayNext;
   final ValueChanged<bool> onAutoplayChanged;
@@ -110,6 +113,10 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
   double _totalDy = 0;
   bool _dragSideLeft = true; // true=brightness(left), false=volume(right)
   bool _sheetOpen = false;
+  double _subtitleDelay = 0.0;
+  int _subtitleSizeIndex = 1;
+  bool _subtitleBg = true;
+  int _lastSubtitleIndex = -1;
 
   @override
   void initState() {
@@ -405,6 +412,253 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
     _startHideTimer();
   }
 
+  Future<void> _openTrackSheet() async {
+    final labels = _subtitleLabels();
+    final audioLabels = <String>[];
+    for (var i = 0; i < widget.audioTracks.length; i++) {
+      final t = widget.audioTracks[i];
+      audioLabels.add(t.title?.trim().isNotEmpty == true
+          ? t.title!.trim()
+          : (t.language?.trim().isNotEmpty == true
+              ? t.language!.trim()
+              : 'Audio ${i + 1}'));
+    }
+    _applySubtitleProps();
+    final isLandscape =
+        MediaQuery.of(context).size.width > MediaQuery.of(context).size.height;
+    if (isLandscape) {
+      await showGeneralDialog<void>(
+        context: context,
+        barrierDismissible: true,
+        barrierLabel: 'tracks',
+        barrierColor: Colors.black38,
+        transitionDuration: const Duration(milliseconds: 200),
+        transitionBuilder: (ctx, anim, sec, child) => SlideTransition(
+          position: Tween<Offset>(
+            begin: const Offset(1, 0),
+            end: Offset.zero,
+          ).animate(anim),
+          child: child,
+        ),
+        pageBuilder: (ctx, anim, sec) => Align(
+          alignment: Alignment.centerRight,
+          child: FractionallySizedBox(
+            widthFactor: 0.45,
+            child: _TrackSheet(
+              subtitleLabels: labels,
+              audioLabels: audioLabels,
+              selectedSubtitle: widget.selectedSubtitle,
+              selectedAudio: widget.selectedAudio,
+              hasSubtitles: widget.subtitleTracks.isNotEmpty,
+              initialDelay: _subtitleDelay,
+              initialSizeIndex: _subtitleSizeIndex,
+              initialBg: _subtitleBg,
+              onSubtitleSelect: (i) {
+                widget.onSubtitleSelect(i);
+                if (i != -1) _lastSubtitleIndex = i;
+                setState(() {});
+              },
+              onAudioSelect: (i) {
+                widget.onAudioSelect(i);
+                setState(() {});
+              },
+              onDelayChanged: (v) {
+                _subtitleDelay = v;
+                _applySubtitleProps();
+                setState(() {});
+              },
+              onSizeChanged: (i) {
+                _subtitleSizeIndex = i;
+                _applySubtitleProps();
+                setState(() {});
+              },
+              onBgChanged: (v) {
+                _subtitleBg = v;
+                _applySubtitleProps();
+                setState(() {});
+              },
+              onAddSubtitleFile: _addSubtitleFile,
+              onClose: () => Navigator.of(context).pop(),
+            ),
+          ),
+        ),
+      );
+    } else {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        backgroundColor: Colors.transparent,
+        builder: (ctx) => FractionallySizedBox(
+          heightFactor: 0.8,
+          child: _TrackSheet(
+            subtitleLabels: labels,
+            audioLabels: audioLabels,
+            selectedSubtitle: widget.selectedSubtitle,
+            selectedAudio: widget.selectedAudio,
+            hasSubtitles: widget.subtitleTracks.isNotEmpty,
+            initialDelay: _subtitleDelay,
+            initialSizeIndex: _subtitleSizeIndex,
+            initialBg: _subtitleBg,
+            onSubtitleSelect: (i) {
+              widget.onSubtitleSelect(i);
+              if (i != -1) _lastSubtitleIndex = i;
+              setState(() {});
+            },
+            onAudioSelect: (i) {
+              widget.onAudioSelect(i);
+              setState(() {});
+            },
+            onDelayChanged: (v) {
+              _subtitleDelay = v;
+              _applySubtitleProps();
+              setState(() {});
+            },
+            onSizeChanged: (i) {
+              _subtitleSizeIndex = i;
+              _applySubtitleProps();
+              setState(() {});
+            },
+            onBgChanged: (v) {
+              _subtitleBg = v;
+              _applySubtitleProps();
+              setState(() {});
+            },
+            onAddSubtitleFile: _addSubtitleFile,
+            onClose: () => Navigator.of(ctx).pop(),
+          ),
+        ),
+      );
+    }
+  }
+
+  void _applySubtitleProps() {
+    try {
+      (widget.player.platform as dynamic)?.setProperty('sub-delay', _subtitleDelay.toString());
+    } catch (_) {}
+    final scales = [0.8, 1.0, 1.3];
+    try {
+      (widget.player.platform as dynamic)
+          ?.setProperty('sub-scale', (scales[_subtitleSizeIndex.clamp(0, 2)]).toString());
+    } catch (_) {}
+    try {
+      (widget.player.platform as dynamic)?.setProperty(
+        'sub-back-color',
+        _subtitleBg ? '#80000000' : '#00000000',
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _addSubtitleFile() async {
+    final result = await FilePicker.pickFiles();
+    if (result.isEmpty || result.single.path == null) return;
+    final path = result.single.path!;
+    final track = SubtitleTrack.uri(path, title: path.split('/').last);
+    widget.subtitleTracks.add(track);
+    final idx = widget.subtitleTracks.length - 1;
+    widget.onSubtitleSelect(idx);
+    _lastSubtitleIndex = idx;
+    setState(() {});
+  }
+
+  List<String> _subtitleLabels() {
+    final labels = <String>[];
+    final counts = <String, int>{};
+    for (var i = 0; i < widget.subtitleTracks.length; i++) {
+      final t = widget.subtitleTracks[i];
+      var label = _labelForSubtitle(t, i);
+      if (counts.containsKey(label)) {
+        counts[label] = counts[label]! + 1;
+        label = '$label (${counts[label]})';
+      } else {
+        counts[label] = 1;
+      }
+      labels.add(label);
+    }
+    return labels;
+  }
+
+  String _labelForSubtitle(SubtitleTrack t, int index) {
+    final lang = t.language;
+    final title = t.title;
+    String base = '';
+    if (lang != null && lang.trim().isNotEmpty) {
+      base = _isoLanguageName(lang.trim());
+      if (title != null && title.trim().isNotEmpty && title.trim().toLowerCase() != lang.trim().toLowerCase()) {
+        base = '$base - ${title.trim()}';
+      }
+    } else if (title != null && title.trim().isNotEmpty) {
+      base = title.trim();
+    }
+    if (base.trim().isEmpty) base = 'Subtitle ${index + 1} (unknown)';
+    return base;
+  }
+
+  String _isoLanguageName(String code) {
+    const map = {
+      'en': 'English',
+      'eng': 'English',
+      'ja': 'Japanese',
+      'jpn': 'Japanese',
+      'es': 'Spanish',
+      'spa': 'Spanish',
+      'fr': 'French',
+      'fra': 'French',
+      'de': 'German',
+      'deu': 'German',
+      'it': 'Italian',
+      'ita': 'Italian',
+      'pt': 'Portuguese',
+      'por': 'Portuguese',
+      'ru': 'Russian',
+      'rus': 'Russian',
+      'ko': 'Korean',
+      'kor': 'Korean',
+      'zh': 'Chinese',
+      'chi': 'Chinese',
+      'zho': 'Chinese',
+      'ar': 'Arabic',
+      'ara': 'Arabic',
+      'hi': 'Hindi',
+      'hin': 'Hindi',
+      'tr': 'Turkish',
+      'tur': 'Turkish',
+      'pl': 'Polish',
+      'pol': 'Polish',
+      'nl': 'Dutch',
+      'nld': 'Dutch',
+      'sv': 'Swedish',
+      'swe': 'Swedish',
+      'da': 'Danish',
+      'dan': 'Danish',
+      'no': 'Norwegian',
+      'nor': 'Norwegian',
+      'fi': 'Finnish',
+      'fin': 'Finnish',
+      'cs': 'Czech',
+      'ces': 'Czech',
+      'hu': 'Hungarian',
+      'hun': 'Hungarian',
+      'ro': 'Romanian',
+      'ron': 'Romanian',
+      'th': 'Thai',
+      'tha': 'Thai',
+      'vi': 'Vietnamese',
+      'vie': 'Vietnamese',
+      'id': 'Indonesian',
+      'ind': 'Indonesian',
+      'ms': 'Malay',
+      'msa': 'Malay',
+      'he': 'Hebrew',
+      'heb': 'Hebrew',
+      'el': 'Greek',
+      'ell': 'Greek',
+      'uk': 'Ukrainian',
+      'ukr': 'Ukrainian',
+    };
+    return map[code.toLowerCase()] ?? code.toUpperCase();
+  }
+
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.of(context).size;
@@ -675,41 +929,89 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
                     icon: const Icon(Icons.aspect_ratio, color: Colors.white, size: 20),
                     onPressed: widget.onAspectRatioTap,
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.subtitles_outlined, color: Colors.white, size: 20),
-                    onPressed: () {
-                      _sheetOpen = true;
-                      showModalBottomSheet<void>(
-                        context: context,
-                        builder: (ctx) => SafeArea(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              ListTile(
-                                title: const Text('Off'),
-                                trailing: widget.selectedSubtitle == -1 ? const Icon(Icons.check) : null,
-                                onTap: () {
-                                  Navigator.pop(ctx);
-                                  widget.onSubtitleSelect(-1);
-                                },
-                              ),
-                              for (var i = 0; i < widget.subtitleTracks.length; i++)
-                                ListTile(
-                                  title: Text('Track ${i + 1}'),
-                                  trailing: widget.selectedSubtitle == i ? const Icon(Icons.check) : null,
-                                  onTap: () {
-                                    Navigator.pop(ctx);
-                                    widget.onSubtitleSelect(i);
-                                  },
-                                ),
-                            ],
-                          ),
-                        ),
-                      ).then((_) {
-                        _sheetOpen = false;
-                        _startHideTimer();
-                      });
+                  GestureDetector(
+                    onLongPress: () {
+                      if (widget.selectedSubtitle != -1) {
+                        _lastSubtitleIndex = widget.selectedSubtitle;
+                        widget.onSubtitleSelect(-1);
+                      } else if (_lastSubtitleIndex >= 0 &&
+                          _lastSubtitleIndex < widget.subtitleTracks.length) {
+                        widget.onSubtitleSelect(_lastSubtitleIndex);
+                      }
+                      setState(() {});
                     },
+                    child: IconButton(
+                      tooltip: 'Subtitles',
+                      icon: Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          Icon(
+                            widget.selectedSubtitle == -1
+                                ? Icons.subtitles_outlined
+                                : Icons.subtitles,
+                            color: Colors.white,
+                            size: 20,
+                          ),
+                          if (widget.subtitleTracks.isNotEmpty)
+                            Positioned(
+                              right: -2,
+                              top: -2,
+                              child: Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  color: widget.selectedSubtitle == -1
+                                      ? Colors.white54
+                                      : const Color(0xFF4C8DFF),
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      onPressed: () {
+                        if (!widget.playerTrackSheet) {
+                          _sheetOpen = true;
+                          showModalBottomSheet<void>(
+                            context: context,
+                            builder: (ctx) => SafeArea(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  ListTile(
+                                    title: const Text('Off'),
+                                    trailing: widget.selectedSubtitle == -1 ? const Icon(Icons.check) : null,
+                                    onTap: () {
+                                      Navigator.pop(ctx);
+                                      widget.onSubtitleSelect(-1);
+                                    },
+                                  ),
+                                  for (var i = 0; i < widget.subtitleTracks.length; i++)
+                                    ListTile(
+                                      title: Text('Track ${i + 1}'),
+                                      trailing: widget.selectedSubtitle == i ? const Icon(Icons.check) : null,
+                                      onTap: () {
+                                        Navigator.pop(ctx);
+                                        widget.onSubtitleSelect(i);
+                                      },
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ).then((_) {
+                            _sheetOpen = false;
+                            _startHideTimer();
+                          });
+                          return;
+                        }
+                        _sheetOpen = true;
+                        _hideTimer?.cancel();
+                        _openTrackSheet().then((_) {
+                          _sheetOpen = false;
+                          _startHideTimer();
+                        });
+                      },
+                    ),
                   ),
                   IconButton(
                     icon: const Icon(Icons.audiotrack, color: Colors.white, size: 20),
@@ -833,6 +1135,288 @@ class _SpeedSheet extends StatelessWidget {
               onChanged: (v) => onPick(v),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TrackSheet extends StatefulWidget {
+  const _TrackSheet({
+    required this.subtitleLabels,
+    required this.audioLabels,
+    required this.selectedSubtitle,
+    required this.selectedAudio,
+    required this.hasSubtitles,
+    required this.initialDelay,
+    required this.initialSizeIndex,
+    required this.initialBg,
+    required this.onSubtitleSelect,
+    required this.onAudioSelect,
+    required this.onDelayChanged,
+    required this.onSizeChanged,
+    required this.onBgChanged,
+    required this.onAddSubtitleFile,
+    required this.onClose,
+  });
+
+  final List<String> subtitleLabels;
+  final List<String> audioLabels;
+  final int selectedSubtitle;
+  final int selectedAudio;
+  final bool hasSubtitles;
+  final double initialDelay;
+  final int initialSizeIndex;
+  final bool initialBg;
+  final ValueChanged<int> onSubtitleSelect;
+  final ValueChanged<int> onAudioSelect;
+  final ValueChanged<double> onDelayChanged;
+  final ValueChanged<int> onSizeChanged;
+  final ValueChanged<bool> onBgChanged;
+  final Future<void> Function() onAddSubtitleFile;
+  final VoidCallback onClose;
+
+  @override
+  State<_TrackSheet> createState() => _TrackSheetState();
+}
+
+class _TrackSheetState extends State<_TrackSheet> {
+  late int _selectedSubtitle = widget.selectedSubtitle;
+  late int _selectedAudio = widget.selectedAudio;
+  late double _delay = widget.initialDelay;
+  late int _sizeIndex = widget.initialSizeIndex;
+  late bool _bg = widget.initialBg;
+  final ScrollController _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: const BoxDecoration(
+        color: Color(0xDD1A1B22),
+        borderRadius: BorderRadius.only(
+          topLeft: Radius.circular(16),
+          bottomLeft: Radius.circular(16),
+        ),
+      ),
+      child: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+              child: Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Audio & subtitles',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    onPressed: widget.onClose,
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: Scrollbar(
+                controller: _scroll,
+                thumbVisibility: true,
+                child: ListView(
+                  controller: _scroll,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  children: [
+                    _section('Subtitles'),
+                    RadioListTile<int>(
+                      value: -1,
+                      groupValue: _selectedSubtitle,
+                      title: const Text('Off', style: TextStyle(color: Colors.white)),
+                      secondary: _selectedSubtitle == -1
+                          ? const Icon(Icons.check, color: Color(0xFF4C8DFF))
+                          : null,
+                      onChanged: (v) {
+                        setState(() => _selectedSubtitle = -1);
+                        widget.onSubtitleSelect(-1);
+                      },
+                    ),
+                    if (widget.subtitleLabels.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'No subtitles from this server. The video may have '
+                              'built-in subtitles.',
+                              style: TextStyle(color: Colors.white70),
+                            ),
+                            const SizedBox(height: 8),
+                            FilledButton.icon(
+                              onPressed: () async {
+                                await widget.onAddSubtitleFile();
+                              },
+                              icon: const Icon(Icons.add),
+                              label: const Text('Add subtitle file…'),
+                            ),
+                          ],
+                        ),
+                      )
+                    else
+                      for (var i = 0; i < widget.subtitleLabels.length; i++)
+                        RadioListTile<int>(
+                          value: i,
+                          groupValue: _selectedSubtitle,
+                          title: Text(
+                            widget.subtitleLabels[i],
+                            style: const TextStyle(color: Colors.white),
+                          ),
+                          secondary: _selectedSubtitle == i
+                              ? const Icon(Icons.check, color: Color(0xFF4C8DFF))
+                              : null,
+                          onChanged: (v) {
+                            setState(() => _selectedSubtitle = i);
+                            widget.onSubtitleSelect(i);
+                          },
+                        ),
+                    if (widget.subtitleLabels.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                        child: OutlinedButton.icon(
+                          onPressed: () async {
+                            await widget.onAddSubtitleFile();
+                          },
+                          icon: const Icon(Icons.add, color: Colors.white),
+                          label: const Text(
+                            'Add subtitle file…',
+                            style: TextStyle(color: Colors.white),
+                          ),
+                        ),
+                      ),
+                    _section('Audio'),
+                    if (widget.audioLabels.isEmpty)
+                      const ListTile(
+                        title: Text('No audio tracks', style: TextStyle(color: Colors.white70)),
+                      )
+                    else
+                      for (var i = 0; i < widget.audioLabels.length; i++)
+                        RadioListTile<int>(
+                          value: i,
+                          groupValue: _selectedAudio,
+                          title: Text(
+                            widget.audioLabels[i],
+                            style: const TextStyle(color: Colors.white),
+                          ),
+                          secondary: _selectedAudio == i
+                              ? const Icon(Icons.check, color: Color(0xFF4C8DFF))
+                              : null,
+                          onChanged: (v) {
+                            setState(() => _selectedAudio = i);
+                            widget.onAudioSelect(i);
+                          },
+                        ),
+                    const SizedBox(height: 8),
+                    _section('Subtitle controls'),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                      child: Row(
+                        children: [
+                          const Text('Delay', style: TextStyle(color: Colors.white)),
+                          const Spacer(),
+                          IconButton(
+                            icon: const Icon(Icons.remove, color: Colors.white),
+                            onPressed: () {
+                              _delay = (_delay - 0.1);
+                              widget.onDelayChanged(_delay);
+                              setState(() {});
+                            },
+                          ),
+                          Text(
+                            '${_delay.toStringAsFixed(1)}s',
+                            style: const TextStyle(color: Colors.white),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.add, color: Colors.white),
+                            onPressed: () {
+                              _delay = (_delay + 0.1);
+                              widget.onDelayChanged(_delay);
+                              setState(() {});
+                            },
+                          ),
+                          TextButton(
+                            onPressed: () {
+                              _delay = 0.0;
+                              widget.onDelayChanged(_delay);
+                              setState(() {});
+                            },
+                            child: const Text('Reset'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                      child: Row(
+                        children: [
+                          const Text('Size', style: TextStyle(color: Colors.white)),
+                          const Spacer(),
+                          for (var i = 0; i < 3; i++)
+                            Padding(
+                              padding: const EdgeInsets.only(left: 4),
+                              child: ChoiceChip(
+                                label: Text(['S', 'M', 'L'][i]),
+                                selected: _sizeIndex == i,
+                                onSelected: (_) {
+                                  _sizeIndex = i;
+                                  widget.onSizeChanged(i);
+                                  setState(() {});
+                                },
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                      child: SwitchListTile(
+                        title: const Text('Background', style: TextStyle(color: Colors.white)),
+                        value: _bg,
+                        onChanged: (v) {
+                          _bg = v;
+                          widget.onBgChanged(v);
+                          setState(() {});
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _section(String title) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+      child: Text(
+        title,
+        style: const TextStyle(
+          color: Colors.white70,
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
         ),
       ),
     );

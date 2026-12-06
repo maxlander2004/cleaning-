@@ -27,5 +27,7 @@ const bool kUpdateIndicator = true;
 /// Never throw away a partial download on a network failure or a stale link:
 /// resume from disk instead. Default ON.
 const bool kSafeResume = true;
+const bool kDetailsV2 = true;
+const bool kPlayerTrackSheet = true;
 const bool kContinueWatchingRow = true;
 const bool kNewPlayerScreen = true;
