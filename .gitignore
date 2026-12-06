@@ -22,3 +22,10 @@ key.properties
 
 # OS
 .DS_Store
+
+# Release artifacts (distributed only via GitHub Releases)
+releases/
+*.apk
+*.aab
+dist/
+build.log
