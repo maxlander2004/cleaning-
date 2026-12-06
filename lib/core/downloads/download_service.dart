@@ -102,9 +102,29 @@ class DownloadService {
   final Set<int> _paused = {};
   final StreamController<void> _changes = StreamController<void>.broadcast();
 
-  /// How many downloads may transfer at the same time. Four keeps the phone's
-  /// connection busy without tripping per-host rate limits.
-  static const int maxConcurrentDownloads = 4;
+  /// How many downloads may transfer at the same time. The user picks this in
+  /// Settings → Downloads (1–8); four is the default because it keeps the
+  /// phone's connection busy without tripping per-host rate limits.
+  static const int minConcurrentDownloads = 1;
+  static const int maxConcurrentLimit = 8;
+  int _maxConcurrent = 4;
+  int get maxConcurrentDownloads => _maxConcurrent;
+
+  /// Changing the limit takes effect immediately: a raised limit wakes waiters
+  /// so queued rows start at once, a lowered one lets running transfers finish
+  /// and only starts new ones while under the new limit.
+  set maxConcurrentDownloads(int value) {
+    final next = value
+        .clamp(minConcurrentDownloads, maxConcurrentLimit)
+        .toInt();
+    if (next == _maxConcurrent) return;
+    _maxConcurrent = next;
+    while (_slotWaiters.isNotEmpty && _activeIds.length < _maxConcurrent) {
+      final waiter = _slotWaiters.removeAt(0);
+      if (!waiter.isCompleted) waiter.complete();
+    }
+  }
+
   final Set<int> _activeIds = <int>{};
   final List<Completer<void>> _slotWaiters = <Completer<void>>[];
 
@@ -401,7 +421,7 @@ class DownloadService {
           .length;
       var index = 0;
       while (true) {
-        if (_activeIds.length >= maxConcurrentDownloads) {
+        if (_activeIds.length >= _maxConcurrent) {
           await _waitForSlot();
           continue;
         }

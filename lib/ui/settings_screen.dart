@@ -14,8 +14,68 @@ import '../core/update/update_checker.dart';
 import 'modules_screen.dart';
 import 'widgets.dart';
 
+/// Slider for how many downloads transfer at once (1–8). It keeps the dragged
+/// value locally so the slider follows the finger smoothly and only writes the
+/// setting once the finger is lifted.
+class _ConcurrencySetting extends StatefulWidget {
+  const _ConcurrencySetting();
+
+  @override
+  State<_ConcurrencySetting> createState() => _ConcurrencySettingState();
+}
+
+class _ConcurrencySettingState extends State<_ConcurrencySetting> {
+  double? _dragValue;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    final value = _dragValue ?? state.downloadConcurrency.toDouble();
+    final count = value.round();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ListTile(
+          title: const Text('Simultaneous downloads'),
+          subtitle: Text(
+            '$count download${count == 1 ? '' : 's'} at a time. '
+            'Higher is faster; lower saves data and battery.',
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(
+            children: [
+              const Text('1'),
+              Expanded(
+                child: Slider(
+                  value: value,
+                  min: 1,
+                  max: 8,
+                  divisions: 7,
+                  label: '$count',
+                  onChanged: (v) => setState(() => _dragValue = v),
+                  onChangeEnd: (v) async {
+                    await state.setDownloadConcurrency(v.round());
+                    if (mounted) setState(() => _dragValue = null);
+                  },
+                ),
+              ),
+              const Text('8'),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class SettingsScreen extends StatelessWidget {
-  const SettingsScreen({super.key});
+  const SettingsScreen({super.key, this.embedded = false});
+
+  /// True when this screen is a tab inside [Shell], which already draws the
+  /// "Settings" app bar.
+  final bool embedded;
 
   Future<void> _edit(
     BuildContext context,
@@ -140,7 +200,7 @@ class SettingsScreen extends StatelessWidget {
     final state = context.watch<AppState>();
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Settings')),
+      appBar: embedded ? null : AppBar(title: const Text('Settings')),
       body: ListView(
         children: [
           const SectionHeader('Catalogue'),
@@ -242,6 +302,7 @@ class SettingsScreen extends StatelessWidget {
             value: state.wifiOnly,
             onChanged: (value) => state.setSetting('wifiOnly', value ? '1' : '0'),
           ),
+          const _ConcurrencySetting(),
           ListTile(
             title: const Text('Default download quality'),
             subtitle: Text('Used for bulk downloads: ${state.defaultQuality}'),

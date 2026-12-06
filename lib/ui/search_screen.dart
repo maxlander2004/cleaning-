@@ -19,10 +19,15 @@ class SearchScreen extends StatefulWidget {
     super.key,
     this.initialQuery,
     this.initialSelectedPlugins,
+    this.embedded = false,
   });
 
   final String? initialQuery;
   final Set<String>? initialSelectedPlugins;
+
+  /// True when this screen is a tab inside [Shell], which already draws the
+  /// "Search" app bar. Without this the title appeared twice at the top.
+  final bool embedded;
 
   @override
   State<SearchScreen> createState() => _SearchScreenState();
@@ -476,7 +481,7 @@ class _SearchScreenState extends State<SearchScreen> {
     final showHistory = query.isEmpty;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Search')),
+      appBar: widget.embedded ? null : AppBar(title: const Text('Search')),
       body: SafeArea(
         child: Column(
           children: [

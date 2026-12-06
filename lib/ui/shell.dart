@@ -130,10 +130,10 @@ class _ShellState extends State<Shell> {
             index: _index,
             children: [
               HomeScreen(isActive: _index == 0),
-              SearchScreen(),
+              SearchScreen(embedded: true),
               LibraryScreen(),
               DownloadsScreen(),
-              SettingsScreen(),
+              SettingsScreen(embedded: true),
             ],
           ),
           // Keep the active module's WebView attached and painted: an Offstage

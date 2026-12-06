@@ -40,6 +40,7 @@ class AppState extends ChangeNotifier {
   static const String _kAllowIncompatible = 'allowIncompatible';
   static const String _kDefaultQuality = 'defaultQuality';
   static const String _kDownloadDir = 'downloadDir';
+  static const String _kDownloadConcurrency = 'downloadConcurrency';
   static const String _kDownloadDirChosen = 'downloadDirChosen';
 
   final AppDatabase db = AppDatabase.instance;
@@ -95,6 +96,30 @@ class AppState extends ChangeNotifier {
   bool get allowIncompatible => settings[_kAllowIncompatible] == '1';
   String get defaultQuality => settings[_kDefaultQuality] ?? '720';
 
+  /// How many episodes/files download at the same time, chosen in
+  /// Settings → Downloads. Clamped to 1–8 so a stale backup cannot break the
+  /// queue.
+  int get downloadConcurrency {
+    final raw = int.tryParse(settings[_kDownloadConcurrency] ?? '');
+    return (raw ?? 4)
+        .clamp(
+          DownloadService.minConcurrentDownloads,
+          DownloadService.maxConcurrentLimit,
+        )
+        .toInt();
+  }
+
+  Future<void> setDownloadConcurrency(int value) async {
+    final clamped = value
+        .clamp(
+          DownloadService.minConcurrentDownloads,
+          DownloadService.maxConcurrentLimit,
+        )
+        .toInt();
+    await setSetting(_kDownloadConcurrency, '$clamped');
+    downloads.maxConcurrentDownloads = clamped;
+  }
+
   /// The directory downloads are written to. Empty means "use the default
   /// app storage location".
   String get downloadDir => settings[_kDownloadDir] ?? '';
@@ -114,6 +139,7 @@ class AppState extends ChangeNotifier {
   Future<void> init({String? version}) async {
     if (version != null) appVersion = version;
     settings = await db.allSettings();
+    downloads.maxConcurrentDownloads = downloadConcurrency;
     installed = await db.installedModules();
     library = await db.savedItems();
     downloadList = await db.downloads();
