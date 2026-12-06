@@ -78,15 +78,14 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Future<void> _init() async {
     final state = context.read<AppState>();
-    _selectedTypes = Set<String>.from(state.selectedSearchTypes);
-    final sel = state.selectedSearchPlugins;
-    if (widget.initialSelectedPlugins != null) {
-      _selectedPlugins = Set<String>.from(widget.initialSelectedPlugins!);
-    } else if (sel.isNotEmpty) {
-      _selectedPlugins = sel;
-    } else {
-      _selectedPlugins = state.enabledModules.map((m) => m.moduleId).toSet();
-    }
+    // Search every installed plugin by default. A saved filter used to persist
+    // (including after installing more plugins), so only some sources ever
+    // answered; the Filters sheet can still narrow a session on request.
+    final installedIds = state.enabledModules.map((m) => m.moduleId).toSet();
+    _selectedTypes = <String>{'movie', 'series', 'anime'};
+    _selectedPlugins = widget.initialSelectedPlugins != null
+        ? Set<String>.from(widget.initialSelectedPlugins!)
+        : Set<String>.from(installedIds);
     if (state.tmdbApiKey.isNotEmpty) {
       _tmdb = TmdbSuggestionService(apiKey: state.tmdbApiKey);
     }
@@ -507,7 +506,7 @@ class _SearchScreenState extends State<SearchScreen> {
                     onChanged: _onTextChanged,
                     onSubmitted: (_) => _runSearch(),
                     decoration: const InputDecoration(
-                      hintText: 'Search',
+                      hintText: 'Search movies, series, anime…',
                       border: InputBorder.none,
                     ),
                   ),

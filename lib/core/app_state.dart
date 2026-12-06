@@ -66,9 +66,26 @@ class AppState extends ChangeNotifier {
   InstalledModule? _runtimeModule;
   final Set<String> _installingModules = <String>{};
 
-  /// The currently loaded module runtime, exposed so the UI can keep its
+  /// One WebView runtime per loaded module. A single shared runtime used to be
+  /// swapped on every call, so a parallel search across plugins disposed the
+  /// other plugins' WebViews mid-request and only one plugin ever answered.
+  final Map<String, ModuleRuntime> _runtimes = <String, ModuleRuntime>{};
+  final Map<String, Future<ModuleRuntime>> _runtimeLoads =
+      <String, Future<ModuleRuntime>>{};
+  final List<String> _runtimeOrder = <String>[];
+  final Set<String> _busyModules = <String>{};
+  static const int _maxLiveRuntimes = 4;
+
+  /// The most recently used module runtime, exposed so the UI can keep its
   /// WebView attached to the widget tree (an unattached WebView never runs JS).
   ModuleRuntime? get currentRuntime => _runtime;
+
+  /// Every live module runtime, so the UI can attach all of their WebViews.
+  List<ModuleRuntime> get liveRuntimes => List<ModuleRuntime>.unmodifiable(
+        _runtimeOrder
+            .map((id) => _runtimes[id])
+            .whereType<ModuleRuntime>(),
+      );
   StreamSubscription<void>? _downloadSubscription;
 
   String get repositoryUrl =>
@@ -140,11 +157,7 @@ class AppState extends ChangeNotifier {
         appVersion: appVersion,
         allowIncompatible: allowIncompatible,
       );
-      if (_runtimeModule?.moduleId == result.moduleId) {
-        await _runtime?.dispose();
-        _runtime = null;
-        _runtimeModule = null;
-      }
+      await _disposeRuntimeFor(result.moduleId);
       installed = await db.installedModules();
       notifyListeners();
       return result;
@@ -154,11 +167,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> uninstallModule(InstalledModule module) async {
-    if (_runtimeModule?.moduleId == module.moduleId) {
-      await _runtime?.dispose();
-      _runtime = null;
-      _runtimeModule = null;
-    }
+    await _disposeRuntimeFor(module.moduleId);
     await installer.uninstall(module);
     installed = await db.installedModules();
     notifyListeners();
@@ -184,13 +193,51 @@ class AppState extends ChangeNotifier {
   /// Loads (or reuses) the runtime for a module: the WebView host that runs the
   /// module's `index.js`. Throws [ModuleRuntimeException] with a readable reason
   /// when the package is broken or has no script.
-  Future<ModuleRuntime> runtimeFor(InstalledModule module) async {
-    final existing = _runtime;
-    if (existing != null && _runtimeModule?.moduleId == module.moduleId) {
+  Future<ModuleRuntime> runtimeFor(InstalledModule module) =>
+      _runtimeFor(module);
+
+  /// Runs [body] against this module's own runtime and marks it busy, so a
+  /// parallel call for another plugin cannot evict it halfway through.
+  Future<T> withRuntime<T>(
+    InstalledModule module,
+    Future<T> Function(ModuleRuntime runtime) body,
+  ) async {
+    final id = module.moduleId;
+    _busyModules.add(id);
+    try {
+      final runtime = await _runtimeFor(module);
+      return await body(runtime);
+    } finally {
+      _busyModules.remove(id);
+    }
+  }
+
+  Future<ModuleRuntime> _runtimeFor(InstalledModule module) async {
+    final id = module.moduleId;
+    final existing = _runtimes[id];
+    if (existing != null) {
+      _touchRuntime(id);
+      _runtime = existing;
+      _runtimeModule = module;
       return existing;
     }
-    await existing?.dispose();
+    final pending = _runtimeLoads[id];
+    if (pending != null) return pending;
+    final loading = _createRuntime(module);
+    _runtimeLoads[id] = loading;
+    try {
+      return await loading;
+    } finally {
+      if (identical(_runtimeLoads[id], loading)) _runtimeLoads.remove(id);
+    }
+  }
+
+  Future<ModuleRuntime> _createRuntime(InstalledModule module) async {
+    final id = module.moduleId;
+    await _makeRoomForRuntime();
     final runtime = ModuleWebViewRuntime();
+    _runtimes[id] = runtime;
+    _touchRuntime(id);
     // Expose the runtime (and its WebView controller) before loading so the
     // host widget mounts the WebView; otherwise the platform view is never
     // created and the module's JavaScript never runs.
@@ -202,7 +249,9 @@ class AppState extends ChangeNotifier {
       await runtime.load(module);
     } catch (error) {
       await runtime.dispose();
-      if (_runtime == runtime) {
+      if (identical(_runtimes[id], runtime)) _runtimes.remove(id);
+      _runtimeOrder.remove(id);
+      if (identical(_runtime, runtime)) {
         _runtime = null;
         _runtimeModule = null;
       }
@@ -211,6 +260,49 @@ class AppState extends ChangeNotifier {
     }
     notifyListeners();
     return runtime;
+  }
+
+  void _touchRuntime(String id) {
+    _runtimeOrder.remove(id);
+    _runtimeOrder.add(id);
+  }
+
+  /// Keeps at most [_maxLiveRuntimes] WebViews alive. WebViews are memory
+  /// hungry, so the least recently used idle one is released for a new module.
+  Future<void> _makeRoomForRuntime() async {
+    while (_runtimes.length >= _maxLiveRuntimes) {
+      String? victim;
+      for (final id in _runtimeOrder) {
+        if (!_busyModules.contains(id)) {
+          victim = id;
+          break;
+        }
+      }
+      if (victim == null) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        continue;
+      }
+      final runtime = _runtimes.remove(victim);
+      _runtimeOrder.remove(victim);
+      if (identical(_runtime, runtime)) {
+        _runtime = null;
+        _runtimeModule = null;
+      }
+      await runtime?.dispose();
+      notifyListeners();
+      return;
+    }
+  }
+
+  Future<void> _disposeRuntimeFor(String moduleId) async {
+    final runtime = _runtimes.remove(moduleId);
+    _runtimeOrder.remove(moduleId);
+    _runtimeLoads.remove(moduleId);
+    if (identical(_runtime, runtime)) {
+      _runtime = null;
+      _runtimeModule = null;
+    }
+    await runtime?.dispose();
   }
 
   Future<void> saveToLibrary({
@@ -329,6 +421,21 @@ class AppState extends ChangeNotifier {
     final id = entry.id;
     if (id == null) return;
     await downloads.resume(id);
+    await _reloadDownloads();
+  }
+
+  Future<void> pauseAllDownloads() async {
+    await downloads.pauseAll();
+    await _reloadDownloads();
+  }
+
+  Future<void> resumeAllDownloads() async {
+    await downloads.resumeAll();
+    await _reloadDownloads();
+  }
+
+  Future<void> cancelAllDownloads() async {
+    await downloads.cancelAll();
     await _reloadDownloads();
   }
 
@@ -745,7 +852,11 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _downloadSubscription?.cancel();
-    _runtime?.dispose();
+    for (final runtime in _runtimes.values) {
+      unawaited(runtime.dispose());
+    }
+    _runtimes.clear();
+    _runtimeOrder.clear();
     downloads.dispose();
     super.dispose();
   }

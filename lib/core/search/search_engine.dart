@@ -99,19 +99,33 @@ class SearchEngine {
     // Sort A-Z.
     candidates.sort((a, b) => a.name.compareTo(b.name));
 
-    // Run in parallel with per-plugin timeout.
-    final futures = <Future<void>>[];
-    for (final plugin in candidates) {
-      futures.add(_runPlugin(
-        searchId: id,
-        plugin: plugin,
-        query: query,
-        page: 1,
-        onPage: onPage,
-        onError: onError,
-      ));
+    // Every candidate plugin is searched. They run a few at a time because
+    // each keeps its own WebView alive; results still stream in per plugin.
+    final queue = List<Plugin>.from(candidates);
+    var cursor = 0;
+    Future<void> worker() async {
+      while (true) {
+        final index = cursor++;
+        if (index >= queue.length) return;
+        if (searchId != _activeSearchId) return;
+        final plugin = queue[index];
+        await _runPlugin(
+          searchId: id,
+          plugin: plugin,
+          query: query,
+          page: 1,
+          onPage: onPage,
+          onError: onError,
+        );
+      }
     }
-    await Future.wait(futures, eagerError: false);
+
+    final workers = <Future<void>>[];
+    final parallel = queue.length < 3 ? queue.length : 3;
+    for (var i = 0; i < parallel; i++) {
+      workers.add(worker());
+    }
+    await Future.wait(workers, eagerError: false);
     return id;
   }
 
@@ -129,7 +143,7 @@ class SearchEngine {
     try {
       final items = await plugin
           .search(query, page: page)
-          .timeout(const Duration(seconds: 15));
+          .timeout(const Duration(seconds: 25));
       if (searchId != _activeSearchId) return;
       if (token.isCancelled) return;
       onPage(

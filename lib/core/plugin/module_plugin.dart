@@ -38,14 +38,10 @@ class ModulePlugin implements Plugin {
   }
 
   @override
-  Future<List<HomeSection>> getHomeSections() async {
-    final runtime = await state.runtimeFor(module);
-    return runtime.homeSections();
-  }
+  Future<List<HomeSection>> getHomeSections() =>
+      state.withRuntime(module, (runtime) => runtime.homeSections());
 
   @override
-  Future<List<MediaItem>> search(String query, {int page = 1}) async {
-    final runtime = await state.runtimeFor(module);
-    return runtime.search(query, page: page);
-  }
+  Future<List<MediaItem>> search(String query, {int page = 1}) =>
+      state.withRuntime(module, (runtime) => runtime.search(query, page: page));
 }

@@ -194,13 +194,22 @@ class _WebViewHost extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
-    final runtime = state.currentRuntime;
-    WebViewController? controller;
-    if (runtime is ModuleWebViewRuntime) {
-      controller = runtime.engine?.controller;
-    }
-    if (controller == null) return const SizedBox.shrink();
-    // Painted (unlike Opacity(0)) and never in the way of a touch.
-    return IgnorePointer(child: WebViewWidget(controller: controller));
+    // Every live plugin runtime needs its own attached WebView: a search now
+    // queries several plugins at once, and an unattached WebView never runs
+    // its JavaScript. They are all one pixel and never take a touch.
+    final controllers = state.liveRuntimes
+        .whereType<ModuleWebViewRuntime>()
+        .map((runtime) => runtime.engine?.controller)
+        .whereType<WebViewController>()
+        .toList(growable: false);
+    if (controllers.isEmpty) return const SizedBox.shrink();
+    return IgnorePointer(
+      child: Stack(
+        children: [
+          for (final controller in controllers)
+            Positioned.fill(child: WebViewWidget(controller: controller)),
+        ],
+      ),
+    );
   }
 }

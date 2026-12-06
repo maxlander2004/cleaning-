@@ -92,9 +92,17 @@ class DownloadService {
   final Set<int> _paused = {};
   final StreamController<void> _changes = StreamController<void>.broadcast();
 
+  /// How many downloads may transfer at the same time. Four keeps the phone's
+  /// connection busy without tripping per-host rate limits.
+  static const int maxConcurrentDownloads = 4;
+  final Set<int> _activeIds = <int>{};
+  final List<Completer<void>> _slotWaiters = <Completer<void>>[];
+
   bool _running = false;
-  int _lastHlsEstimate = 0;
-  HlsVariant? _lastPickedVariant;
+  // Per-download HLS results: several HLS jobs run at once now, so these can no
+  // longer be single shared fields.
+  final Map<int, int> _lastHlsEstimateById = <int, int>{};
+  final Map<int, HlsVariant?> _lastPickedVariantById = <int, HlsVariant?>{};
 
   Stream<void> get changes => _changes.stream;
 
@@ -222,6 +230,73 @@ class DownloadService {
     }
   }
 
+  /// Pauses every in-flight and queued download at once. Partial files stay on
+  /// disk so [resumeAll] continues where each one stopped.
+  Future<void> pauseAll() async {
+    final entries = await _db.downloads();
+    for (final entry in entries) {
+      final id = entry.id;
+      if (id == null) continue;
+      if (entry.status != 'running' && entry.status != 'queued') continue;
+      _paused.add(id);
+      final token = _tokens[id];
+      if (token != null) {
+        token.cancel('paused by user');
+      } else {
+        await _db.updateDownload(
+          entry.copyWith(status: 'paused', speedBps: 0, error: ''),
+        );
+      }
+    }
+    _changes.add(null);
+  }
+
+  /// Queues every paused or failed download again.
+  Future<void> resumeAll() async {
+    final entries = await _db.downloads();
+    var resumed = false;
+    for (final entry in entries) {
+      final id = entry.id;
+      if (id == null) continue;
+      if (entry.status != 'paused' && entry.status != 'failed') continue;
+      _paused.remove(id);
+      await _db.updateDownload(
+        entry.copyWith(status: 'queued', error: '', speedBps: 0),
+      );
+      resumed = true;
+    }
+    if (resumed) {
+      _changes.add(null);
+      unawaited(_pump());
+    }
+  }
+
+  /// Stops everything: running transfers are cancelled and queued rows are
+  /// marked canceled. Rows and partial files stay so they can be resumed or
+  /// deleted one by one.
+  Future<void> cancelAll() async {
+    final entries = await _db.downloads();
+    for (final entry in entries) {
+      final id = entry.id;
+      if (id == null) continue;
+      if (entry.status == 'done' || entry.status == 'canceled') continue;
+      _paused.remove(id);
+      final token = _tokens[id];
+      if (token != null) {
+        token.cancel('canceled by user');
+      } else {
+        await _db.updateDownload(
+          entry.copyWith(
+            status: 'canceled',
+            error: 'canceled by user',
+            speedBps: 0,
+          ),
+        );
+      }
+    }
+    _changes.add(null);
+  }
+
   /// Resumes a paused or failed download from the partial file on disk.
   Future<void> resume(int id) async {
     if (id < 0) return;
@@ -286,6 +361,23 @@ class DownloadService {
     return removed;
   }
 
+  void _releaseSlot(int id) {
+    _activeIds.remove(id);
+    if (_slotWaiters.isNotEmpty) {
+      final waiter = _slotWaiters.removeAt(0);
+      if (!waiter.isCompleted) waiter.complete();
+    }
+  }
+
+  Future<void> _waitForSlot() {
+    final completer = Completer<void>();
+    _slotWaiters.add(completer);
+    return completer.future;
+  }
+
+  /// Runs up to [maxConcurrentDownloads] items at once, starting another as
+  /// soon as one finishes. The queue is stored in the database, so the app can
+  /// be restarted and still resume every row.
   Future<void> _pump() async {
     if (_running) return;
     _running = true;
@@ -299,22 +391,47 @@ class DownloadService {
           .length;
       var index = 0;
       while (true) {
+        if (_activeIds.length >= maxConcurrentDownloads) {
+          await _waitForSlot();
+          continue;
+        }
         final next = await _db.nextQueued();
-        if (next == null) break;
+        if (next == null) {
+          if (_activeIds.isEmpty) break;
+          // Workers still finishing: a slot may free up another queued row.
+          await _waitForSlot();
+          continue;
+        }
         final id = next.id;
-        if (id != null && (next.wifiOnly || (_wifiOnlyById[id] ?? false))) {
+        if (id == null) break;
+        if (next.wifiOnly || (_wifiOnlyById[id] ?? false)) {
           if (!await _isWifi()) {
-            await _waitUntilWifi();
+            if (_activeIds.isEmpty) {
+              await _waitUntilWifi();
+            } else {
+              await Future<void>.delayed(const Duration(seconds: 3));
+            }
             continue;
           }
         }
+        // Claim the row before launching it: with several workers another one
+        // must never pick up the same queued item twice.
+        final claimed = next.copyWith(status: 'running');
+        await _db.updateDownload(claimed);
         index++;
-        await _run(next, index: index, total: total);
+        _activeIds.add(id);
+        final slotId = id;
+        final currentIndex = index;
+        unawaited(_run(claimed, index: currentIndex, total: total)
+            .whenComplete(() => _releaseSlot(slotId)));
       }
     } finally {
       _running = false;
       await DownloadNotificationManager.instance.stop();
       _changes.add(null);
+      // If something was queued while the pump was shutting down, pick it up.
+      final leftover = await _db.nextQueued();
+      if (leftover != null) unawaited(_pump());
     }
   }
 
@@ -340,8 +457,15 @@ class DownloadService {
     if (id == null) return;
     final token = CancelToken();
     _tokens[id] = token;
-    _lastHlsEstimate = 0;
+    _lastHlsEstimateById.remove(id);
     var current = entry.copyWith(status: 'running', error: '');
+    // A "pause all" may land between claiming the row and this point.
+    if (_paused.contains(id)) {
+      _tokens.remove(id);
+      await _db.updateDownload(entry.copyWith(status: 'paused', speedBps: 0));
+      _changes.add(null);
+      return;
+    }
     await _db.updateDownload(current);
     _changes.add(null);
     unawaited(DownloadNotificationManager.instance.start());
@@ -439,7 +563,7 @@ class DownloadService {
         try {
           if (entry.kind == 'hls') {
             resultPath = await _downloadHls(entry, jobDir, token, progress);
-            final picked = _lastPickedVariant;
+            final picked = _lastPickedVariantById[id];
             if (picked != null) {
               current = current.copyWith(
                 quality: qualityLabel(
@@ -450,9 +574,11 @@ class DownloadService {
               await _db.updateDownload(current);
               _changes.add(null);
             }
-            if (_lastHlsEstimate > 0) {
+            final hlsEstimate = _lastHlsEstimateById[id] ?? 0;
+            if (hlsEstimate > 0) {
               current = current.copyWith(
-                debugLog: '${current.debugLog ?? ''}\nFinal total: $_lastHlsEstimate (HLS estimate)',
+                debugLog:
+                    '${current.debugLog ?? ''}\nFinal total: $hlsEstimate (HLS estimate)',
               );
               await _db.updateDownload(current);
             }
@@ -671,11 +797,12 @@ class DownloadService {
     var text = fetchedMaster.text;
 
     // Size estimate from master BANDWIDTH if available.
+    final entryId = entry.id;
     int? bandwidth;
-    _lastPickedVariant = null;
+    if (entryId != null) _lastPickedVariantById.remove(entryId);
     if (text.contains('#EXT-X-STREAM-INF')) {
       final variant = pickHlsVariant(text, entry.quality);
-      _lastPickedVariant = variant;
+      if (entryId != null) _lastPickedVariantById[entryId] = variant;
       bandwidth = variant?.bandwidth;
       final variantUri = variant?.uri;
       if (variantUri != null) {
@@ -846,7 +973,7 @@ class DownloadService {
         'have expired or returned an error page.',
       );
     }
-    _lastHlsEstimate = estimatedTotal;
+    if (entryId != null) _lastHlsEstimateById[entryId] = estimatedTotal;
     return mergedFile.path;
   }
 

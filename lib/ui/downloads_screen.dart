@@ -88,6 +88,12 @@ class _DownloadsScreenState extends State<DownloadsScreen>
     final totalDone = items
         .where((e) => e.status == 'done')
         .fold<int>(0, (sum, e) => sum + e.bytesDone);
+    final activeCount = items
+        .where((e) => e.status == 'running' || e.status == 'queued')
+        .length;
+    final resumableCount = items
+        .where((e) => e.status == 'paused' || e.status == 'failed')
+        .length;
 
     return Column(
       children: [
@@ -102,6 +108,51 @@ class _DownloadsScreenState extends State<DownloadsScreen>
             }
           },
         ),
+        if (activeCount > 0 || resumableCount > 0)
+          _QueueBar(
+            activeCount: activeCount,
+            resumableCount: resumableCount,
+            onPauseAll: () async {
+              await state.pauseAllDownloads();
+              if (context.mounted) {
+                showSnack(context, 'Paused $activeCount download(s).');
+              }
+            },
+            onResumeAll: () async {
+              await state.resumeAllDownloads();
+              if (context.mounted) {
+                showSnack(context, 'Resumed $resumableCount download(s).');
+              }
+            },
+            onCancelAll: () async {
+              final ok = await showDialog<bool>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: const Text('Cancel all downloads?'),
+                  content: const Text(
+                    'Every queued and in-progress download stops at once. '
+                    'Finished files are kept.',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('Keep downloading'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: const Text('Cancel all'),
+                    ),
+                  ],
+                ),
+              );
+              if (ok == true) {
+                await state.cancelAllDownloads();
+                if (context.mounted) {
+                  showSnack(context, 'Canceled all downloads.');
+                }
+              }
+            },
+          ),
         TabBar(
           controller: _tabs,
           tabs: const [
@@ -148,6 +199,79 @@ class _DownloadsScreenState extends State<DownloadsScreen>
             onCancel: _clearSelection,
           ),
       ],
+    );
+  }
+}
+
+class _QueueBar extends StatelessWidget {
+  const _QueueBar({
+    required this.activeCount,
+    required this.resumableCount,
+    required this.onPauseAll,
+    required this.onResumeAll,
+    required this.onCancelAll,
+  });
+
+  final int activeCount;
+  final int resumableCount;
+  final VoidCallback onPauseAll;
+  final VoidCallback onResumeAll;
+  final VoidCallback onCancelAll;
+
+  @override
+  Widget build(BuildContext context) {
+    final worst = activeCount > 0 && resumableCount > 0;
+    final status = activeCount > 0
+        ? '$activeCount downloading'
+            '${worst ? ' · $resumableCount paused' : ''}'
+        : '$resumableCount paused';
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.downloading, size: 18),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    status,
+                    style: const TextStyle(fontSize: 12, color: Colors.white70),
+                  ),
+                ),
+              ],
+            ),
+            Wrap(
+              spacing: 4,
+              children: [
+                if (activeCount > 0)
+                  TextButton.icon(
+                    onPressed: onPauseAll,
+                    icon: const Icon(Icons.pause, size: 18),
+                    label: const Text('Pause all'),
+                  ),
+                if (resumableCount > 0)
+                  TextButton.icon(
+                    onPressed: onResumeAll,
+                    icon: const Icon(Icons.play_arrow, size: 18),
+                    label: const Text('Play all'),
+                  ),
+                TextButton.icon(
+                  onPressed: onCancelAll,
+                  style: TextButton.styleFrom(
+                    foregroundColor: Colors.redAccent,
+                  ),
+                  icon: const Icon(Icons.stop_circle_outlined, size: 18),
+                  label: const Text('Cancel all'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
