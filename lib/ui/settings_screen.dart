@@ -303,6 +303,16 @@ class SettingsScreen extends StatelessWidget {
             onChanged: (value) => state.setSetting('wifiOnly', value ? '1' : '0'),
           ),
           const _ConcurrencySetting(),
+          SwitchListTile(
+            title: const Text('Compact downloads layout'),
+            subtitle: const Text(
+              'Grouped episodes with one action per row. Turn off to use the '
+              'previous downloads screen.',
+            ),
+            value: state.downloadsV2,
+            onChanged: (value) =>
+                state.setSetting('downloads.v2', value ? '1' : '0'),
+          ),
           ListTile(
             title: const Text('Default download quality'),
             subtitle: Text('Used for bulk downloads: ${state.defaultQuality}'),

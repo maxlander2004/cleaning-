@@ -122,6 +122,16 @@ class _ShellState extends State<Shell> {
                 MaterialPageRoute(builder: (_) => const SettingsScreen()),
               ),
             ),
+          // The Downloads tab has no header of its own, so its single overflow
+          // menu lives here.
+          if (_index == 3)
+            Builder(
+              builder: (buttonContext) => IconButton(
+                tooltip: 'Download options',
+                icon: const Icon(Icons.more_vert),
+                onPressed: () => showDownloadsOverflowMenu(buttonContext),
+              ),
+            ),
         ],
       ),
       body: Stack(
@@ -132,7 +142,7 @@ class _ShellState extends State<Shell> {
               HomeScreen(isActive: _index == 0),
               SearchScreen(embedded: true),
               LibraryScreen(),
-              DownloadsScreen(),
+              DownloadsScreen(onBrowse: () => setState(() => _index = 1)),
               SettingsScreen(embedded: true),
             ],
           ),
