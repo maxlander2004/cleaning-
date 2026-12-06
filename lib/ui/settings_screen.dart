@@ -277,6 +277,62 @@ class SettingsScreen extends StatelessWidget {
             value: state.searchSuggestions,
             onChanged: (v) => state.setSetting('search.suggestions', v ? '1' : '0'),
           ),
+          SwitchListTile(
+            title: const Text('Save search history'),
+            subtitle: const Text(
+              'Keep the last 50 searches for suggestions. Turning this off '
+              'stops new searches being saved.',
+            ),
+            value: state.saveSearchHistory,
+            onChanged: (v) => state.setSetting('search.history', v ? '1' : '0'),
+          ),
+          ListTile(
+            title: const Text('Clear search history'),
+            subtitle: const Text('Removes every saved search on this device.'),
+            trailing: const Icon(Icons.delete_sweep_outlined),
+            onTap: () async {
+              final ok = await showDialog<bool>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: const Text('Clear search history?'),
+                  content: const Text(
+                    'Every saved search on this device is removed.',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('Cancel'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: const Text('Clear'),
+                    ),
+                  ],
+                ),
+              );
+              if (ok != true || !context.mounted) return;
+              await context.read<AppState>().clearSearchHistory();
+              if (context.mounted) showSnack(context, 'Search history cleared.');
+            },
+          ),
+          SwitchListTile(
+            title: const Text('Group results by plugin'),
+            subtitle: const Text(
+              'A block per plugin with its own header. Off: one grid with a '
+              'plugin badge on each poster.',
+            ),
+            value: state.groupedSearchResults,
+            onChanged: (v) => state.setSetting('search.grouped', v ? '1' : '0'),
+          ),
+          SwitchListTile(
+            title: const Text('New search screen'),
+            subtitle: const Text(
+              'History, suggestions and grouped results. Turn off to use the '
+              'previous search screen.',
+            ),
+            value: state.searchV2,
+            onChanged: (v) => state.setSetting('search.v2', v ? '1' : '0'),
+          ),
           ListTile(
             title: const Text('TMDB API key'),
             subtitle: Text(

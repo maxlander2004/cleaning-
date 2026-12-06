@@ -22,6 +22,8 @@ class Shell extends StatefulWidget {
 
 class _ShellState extends State<Shell> {
   int _index = 0;
+  final GlobalKey<SearchScreenState> _searchKey =
+      GlobalKey<SearchScreenState>();
 
   @override
   void initState() {
@@ -107,8 +109,18 @@ class _ShellState extends State<Shell> {
         .where((d) => d.status == 'running' || d.status == 'queued')
         .length;
 
-    return Scaffold(
-      appBar: AppBar(
+    return PopScope(
+      // On the Search tab the first back press clears the field instead of
+      // leaving the app (the search bar is that tab's header).
+      canPop: !(_index == 1 &&
+          (_searchKey.currentState?.hasText ?? false)),
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _searchKey.currentState?.clearText();
+      },
+      child: Scaffold(
+      appBar: _index == 1
+          ? null
+          : AppBar(
         title: Text(
           _titles[_index],
           style: const TextStyle(fontWeight: FontWeight.w700, letterSpacing: -0.3),
@@ -140,7 +152,11 @@ class _ShellState extends State<Shell> {
             index: _index,
             children: [
               HomeScreen(isActive: _index == 0),
-              SearchScreen(embedded: true),
+              SearchScreen(
+                key: _searchKey,
+                embedded: true,
+                isActive: _index == 1,
+              ),
               LibraryScreen(),
               DownloadsScreen(onBrowse: () => setState(() => _index = 1)),
               SettingsScreen(embedded: true),
@@ -192,6 +208,7 @@ class _ShellState extends State<Shell> {
             label: 'Settings',
           ),
         ],
+      ),
       ),
     );
   }

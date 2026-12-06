@@ -1,0 +1,1609 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../core/app_state.dart';
+import '../core/db/app_database.dart';
+import '../core/models.dart';
+import '../core/search/search_engine.dart';
+import '../core/search/search_text.dart';
+import '../core/search/suggestions.dart';
+import '../core/search/tmdb_suggestions.dart';
+import 'detail_screen.dart';
+import 'search_screen_legacy.dart';
+import 'widgets.dart';
+
+/// Reads the state from anywhere above the tree without a Provider argument
+/// for the plugin picker sheet. Kept local to this file.
+const List<({String key, String label})> _typeChips = [
+  (key: 'all', label: 'All'),
+  (key: 'movie', label: 'Movies'),
+  (key: 'series', label: 'TV'),
+  (key: 'anime', label: 'Anime'),
+];
+
+const Map<String, Set<String>> _typesForChip = {
+  'all': <String>{},
+  'movie': <String>{'movie'},
+  'series': <String>{'series'},
+  'anime': <String>{'anime'},
+};
+
+class SearchScreen extends StatefulWidget {
+  const SearchScreen({
+    super.key,
+    this.initialQuery,
+    this.initialSelectedPlugins,
+    this.embedded = false,
+    this.isActive = true,
+  });
+
+  final String? initialQuery;
+  final Set<String>? initialSelectedPlugins;
+
+  /// True when this screen is a tab inside [Shell], which owns the app bar.
+  final bool embedded;
+
+  /// Whether the tab is the visible one, so the field can autofocus on entry.
+  final bool isActive;
+
+  @override
+  State<SearchScreen> createState() => SearchScreenState();
+}
+
+class SearchScreenState extends State<SearchScreen> {
+  final TextEditingController _controller = TextEditingController();
+  final FocusNode _focus = FocusNode();
+  final ScrollController _scroll = ScrollController();
+
+  late SearchEngine _engine;
+  TmdbSuggestionService? _tmdb;
+
+  // Text + suggestions
+  String _type = 'all';
+  Set<String> _selectedPlugins = <String>{};
+  List<SearchSuggestion> _suggestions = const [];
+  List<TmdbSuggestion> _tmdbItems = const [];
+  Timer? _suggestTimer;
+  int _suggestRequest = 0;
+
+  // History + trending
+  List<SearchHistoryEntry> _history = const [];
+  List<TmdbSuggestion> _trending = const [];
+  bool _historyLoaded = false;
+
+  // Results
+  String? _resultsQuery;
+  final Map<String, _PluginBlock> _blocks = <String, _PluginBlock>{};
+  int _searchRequest = 0;
+  bool _searching = false;
+  bool _offline = false;
+  final List<SeenTitle> _seenResults = <SeenTitle>[];
+
+  bool _booted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _bootstrap());
+  }
+
+  @override
+  void didUpdateWidget(covariant SearchScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isActive && !oldWidget.isActive && mounted) {
+      _focus.requestFocus();
+    }
+  }
+
+  @override
+  void dispose() {
+    _suggestTimer?.cancel();
+    _engine.cancel();
+    _tmdb?.cancel();
+    _controller.dispose();
+    _focus.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  // Everything the shell needs to clear the field on back.
+
+  bool get hasText => _controller.text.isNotEmpty;
+
+  void clearText() {
+    _controller.clear();
+    _onChanged('');
+    _focus.unfocus();
+  }
+
+  Future<void> _bootstrap() async {
+    if (_booted || !mounted) return;
+    _booted = true;
+    final state = context.read<AppState>();
+    _engine = SearchEngine(state: state);
+    _selectedPlugins = widget.initialSelectedPlugins != null
+        ? Set<String>.from(widget.initialSelectedPlugins!)
+        : _allPluginIds(state);
+    if (state.tmdbApiKey.isNotEmpty) {
+      _tmdb = TmdbSuggestionService(apiKey: state.tmdbApiKey);
+      unawaited(_loadTrending());
+    }
+    await _loadHistory();
+    if (!mounted) return;
+    final initial = widget.initialQuery?.trim() ?? '';
+    if (initial.isNotEmpty) {
+      _controller.text = initial;
+      await _runSearch(initial);
+    } else if (widget.isActive) {
+      _focus.requestFocus();
+    }
+    if (mounted) setState(() {});
+  }
+
+  Set<String> _allPluginIds(AppState state) =>
+      state.enabledModules.map((m) => m.moduleId).toSet();
+
+  Future<void> _loadHistory() async {
+    final state = context.read<AppState>();
+    final history = await state.searchHistoryEntries();
+    if (!mounted) return;
+    setState(() {
+      _history = history;
+      _historyLoaded = true;
+    });
+  }
+
+  Future<void> _loadTrending() async {
+    final tmdb = _tmdb;
+    if (tmdb == null) return;
+    try {
+      final online = await _isOnline();
+      if (!online) return;
+      final items = await tmdb.trending();
+      if (!mounted) return;
+      setState(() => _trending = items.take(8).toList(growable: false));
+    } on Object {
+      // Trending is optional; the section simply stays hidden.
+    }
+  }
+
+  Future<bool> _isOnline() async {
+    try {
+      final result = await Connectivity().checkConnectivity();
+      return result.any((r) => r != ConnectivityResult.none);
+    } on Object {
+      return true;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Typing
+  // ---------------------------------------------------------------------------
+
+  void _onChanged(String value) {
+    final query = value.trim();
+    _suggestTimer?.cancel();
+    _suggestRequest++;
+    if (_resultsQuery != null || _searching) {
+      _engine.cancel();
+      _searching = false;
+      _resultsQuery = null;
+      _blocks.clear();
+    }
+    if (query.isEmpty) {
+      setState(() {
+        _suggestions = const [];
+        _tmdbItems = const [];
+      });
+      return;
+    }
+    final request = _suggestRequest;
+    // History and local titles are synchronous, so they show on the keystroke.
+    setState(() {
+      _suggestions = buildSuggestions(
+        query: query,
+        history: _history,
+        local: _localTitles(),
+        tmdb: _tmdbItems,
+      );
+    });
+    if (!context.read<AppState>().searchSuggestions) return;
+    _suggestTimer = Timer(const Duration(milliseconds: 200), () async {
+      final tmdb = _tmdb;
+      if (tmdb == null) return;
+      final items = await tmdb.searchMulti(query);
+      if (!mounted || request != _suggestRequest) return;
+      setState(() {
+        _tmdbItems = items;
+        _suggestions = buildSuggestions(
+          query: query,
+          history: _history,
+          local: _localTitles(),
+          tmdb: items,
+        );
+      });
+    });
+  }
+
+  List<SeenTitle> _localTitles() {
+    final state = context.read<AppState>();
+    final seen = <String, SeenTitle>{};
+    void put(String title, String? poster, String? year, String? pluginId) {
+      final trimmed = title.trim();
+      if (trimmed.isEmpty) return;
+      final key = normalizeSearchText(trimmed);
+      if (key.isEmpty) return;
+      seen.putIfAbsent(
+        key,
+        () => SeenTitle(
+          title: trimmed,
+          poster: poster,
+          year: year,
+          pluginId: pluginId,
+        ),
+      );
+    }
+
+    for (final item in state.library) {
+      put(item.title, item.poster, _yearFromPayload(item.payload), item.moduleId);
+    }
+    for (final entry in state.continueWatchingList) {
+      put(entry.title, entry.poster, entry.subtitle, entry.moduleId);
+    }
+    for (final entry in state.downloadList) {
+      put(
+        entry.title,
+        entry.poster ?? entry.thumbnail,
+        null,
+        entry.moduleId,
+      );
+    }
+    for (final item in _seenResults) {
+      put(item.title, item.poster, item.year, item.pluginId);
+    }
+    return seen.values.toList(growable: false);
+  }
+
+  String? _yearFromPayload(String payload) {
+    if (payload.trim().isEmpty) return null;
+    try {
+      final decoded = jsonDecode(payload);
+      if (decoded is Map) {
+        for (final key in const ['year', 'releaseDate', 'release_date']) {
+          final value = decoded[key]?.toString() ?? '';
+          final match = RegExp(r'(19|20)\d{2}').firstMatch(value);
+          if (match != null) return match.group(0);
+        }
+      }
+    } on Object {
+      // Payload is only a hint.
+    }
+    return null;
+  }
+
+  void _editSuggestion(String text) {
+    _suggestTimer?.cancel();
+    _controller.text = text;
+    _controller.selection = TextSelection.collapsed(offset: text.length);
+    _focus.requestFocus();
+    _onChanged(text);
+  }
+
+  void _submitField() {
+    final query = _controller.text.trim();
+    if (query.isEmpty) return;
+    _runSearch(query);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Results
+  // ---------------------------------------------------------------------------
+
+  Future<void> _runSearch(String rawQuery) async {
+    final query = rawQuery.trim();
+    final state = context.read<AppState>();
+    if (query.isEmpty || state.enabledModules.isEmpty) return;
+    _suggestTimer?.cancel();
+    _suggestRequest++;
+    _focus.unfocus();
+    _controller.text = query;
+    _controller.selection = TextSelection.collapsed(offset: query.length);
+
+    final request = ++_searchRequest;
+    _engine.cancel();
+    final selected = _resolvePlugins(state);
+    final blocks = <String, _PluginBlock>{};
+    for (final module in selected) {
+      blocks[module.moduleId] = _PluginBlock(name: module.name);
+    }
+    final online = await _isOnline();
+    if (!mounted || request != _searchRequest) return;
+    setState(() {
+      _resultsQuery = query;
+      _suggestions = const [];
+      _tmdbItems = const [];
+      _searching = true;
+      _offline = !online;
+      _blocks
+        ..clear()
+        ..addAll(blocks);
+    });
+
+    await state.addSearchHistory(query);
+    unawaited(_loadHistory());
+
+    if (!online) {
+      setState(() {
+        _searching = false;
+        for (final block in _blocks.values) {
+          block
+            ..loading = false
+            ..error = 'Offline';
+        }
+      });
+      return;
+    }
+
+    final types = _typesForChip[_type] ?? const <String>{};
+    final id = await _engine.search(
+      searchId: request,
+      query: query,
+      selectedPlugins: _selectedPlugins,
+      selectedTypes: types,
+      onPage: (pluginId, page) {
+        if (!mounted || request != _searchRequest) return;
+        setState(() {
+          final block = _blocks[pluginId] ??= _PluginBlock(name: pluginId);
+          block
+            ..loading = false
+            ..error = null
+            ..items = page.items
+            ..nextPage = page.page + 1
+            ..hasMore = page.hasMore;
+        });
+        for (final item in page.items) {
+          _seenResults.add(SeenTitle(
+            title: item.title,
+            poster: item.poster,
+            year: item.subtitle,
+            pluginId: pluginId,
+          ));
+        }
+        if (_seenResults.length > 200) {
+          _seenResults.removeRange(0, _seenResults.length - 200);
+        }
+      },
+      onError: (pluginId, error) {
+        if (!mounted || request != _searchRequest) return;
+        setState(() {
+          final block = _blocks[pluginId] ??= _PluginBlock(name: pluginId);
+          block
+            ..loading = false
+            ..error = _shortError(error);
+        });
+      },
+    );
+    if (!mounted || id != _searchRequest) return;
+    setState(() => _searching = false);
+  }
+
+  List<InstalledModule> _resolvePlugins(AppState state) {
+    var modules = state.enabledModules
+        .where((m) =>
+            _selectedPlugins.isEmpty || _selectedPlugins.contains(m.moduleId))
+        .toList(growable: false);
+    final types = _typesForChip[_type] ?? const <String>{};
+    if (types.isNotEmpty) {
+      final filtered = modules.where((m) {
+        final ct = m.contentType.toLowerCase();
+        final supported = ct == 'anime'
+            ? <String>{'anime', 'series'}
+            : (ct == 'image' ? <String>{'movie'} : <String>{'movie', 'series'});
+        return supported.any(types.contains);
+      }).toList(growable: false);
+      if (filtered.isNotEmpty) modules = filtered;
+    }
+    final sorted = List<InstalledModule>.from(modules)
+      ..sort((a, b) => a.name.compareTo(b.name));
+    return sorted;
+  }
+
+  String _shortError(Object error) {
+    final text = error.toString();
+    if (text.contains('TimeoutException')) return 'Timed out';
+    return text.length > 120 ? '${text.substring(0, 120)}…' : text;
+  }
+
+  Future<void> _retryPlugin(String pluginId) async {
+    final query = _resultsQuery;
+    if (query == null) return;
+    final state = context.read<AppState>();
+    InstalledModule? module;
+    for (final m in state.enabledModules) {
+      if (m.moduleId == pluginId) {
+        module = m;
+        break;
+      }
+    }
+    if (module == null) return;
+    setState(() {
+      _blocks[pluginId] = _PluginBlock(name: module!.name);
+    });
+    final request = _searchRequest;
+    try {
+      final items = await ModulePluginWrapper(module, state)
+          .search(query)
+          .timeout(kSearchTimeout);
+      if (!mounted || request != _searchRequest) return;
+      setState(() {
+        _blocks[pluginId] = _PluginBlock(name: module!.name)
+          ..loading = false
+          ..items = items
+          ..hasMore = items.length >= 10;
+      });
+    } on Object catch (error) {
+      if (!mounted || request != _searchRequest) return;
+      setState(() {
+        _blocks[pluginId] = _PluginBlock(name: module!.name)
+          ..loading = false
+          ..error = _shortError(error);
+      });
+    }
+  }
+
+  Future<void> _loadMore(String pluginId) async {
+    final query = _resultsQuery;
+    final block = _blocks[pluginId];
+    if (query == null || block == null || block.loadingMore) return;
+    final state = context.read<AppState>();
+    InstalledModule? module;
+    for (final m in state.enabledModules) {
+      if (m.moduleId == pluginId) {
+        module = m;
+        break;
+      }
+    }
+    if (module == null) return;
+    setState(() => block.loadingMore = true);
+    final page = await _engine.loadMore(
+      query: query,
+      plugin: ModulePluginWrapper(module, state),
+      nextPage: block.nextPage,
+      seenUrls: <String>{
+        for (final item in block.items) '$pluginId:${item.id}',
+      },
+    );
+    if (!mounted) return;
+    setState(() {
+      block.loadingMore = false;
+      if (page != null) {
+        block.items = [...block.items, ...page.items];
+        block.nextPage = page.page + 1;
+        block.hasMore = page.hasMore;
+      }
+    });
+  }
+
+  void _searchAllPlugins() {
+    final state = context.read<AppState>();
+    setState(() {
+      _selectedPlugins = _allPluginIds(state);
+      _type = 'all';
+    });
+    final query = _resultsQuery ?? _controller.text.trim();
+    if (query.isNotEmpty) _runSearch(query);
+  }
+
+  void _openResult(String pluginId, MediaItem item) {
+    final state = context.read<AppState>();
+    InstalledModule? module;
+    for (final m in state.installed) {
+      if (m.moduleId == pluginId) {
+        module = m;
+        break;
+      }
+    }
+    if (module == null) {
+      showSnack(context, 'That plugin is no longer installed.');
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => DetailScreen(module: module!, item: item),
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Plugin picker
+  // ---------------------------------------------------------------------------
+
+  String get _pluginChipLabel {
+    final state = context.read<AppState>();
+    final all = _allPluginIds(state);
+    if (_selectedPlugins.isEmpty || _selectedPlugins.containsAll(all)) {
+      return 'All plugins';
+    }
+    if (_selectedPlugins.length == 1) {
+      final id = _selectedPlugins.first;
+      for (final m in state.enabledModules) {
+        if (m.moduleId == id) return m.name;
+      }
+      return '1 plugin';
+    }
+    return '${_selectedPlugins.length} plugins';
+  }
+
+  Future<void> _openPluginPicker() async {
+    final state = context.read<AppState>();
+    final plugins = List<InstalledModule>.from(state.enabledModules)
+      ..sort((a, b) => a.name.compareTo(b.name));
+    var temp = Set<String>.from(
+      _selectedPlugins.isEmpty ? _allPluginIds(state) : _selectedPlugins,
+    );
+    final all = _allPluginIds(state);
+    final changed = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setSheet) {
+            return SafeArea(
+              child: SizedBox(
+                height: MediaQuery.of(context).size.height * 0.7,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 0, 12, 4),
+                      child: Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Plugins',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () => setSheet(() => temp = Set.of(all)),
+                            child: const Text('Select all'),
+                          ),
+                          TextButton(
+                            onPressed: () => setSheet(() => temp = <String>{}),
+                            child: const Text('Clear'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Expanded(
+                      child: ListView(
+                        children: [
+                          for (final plugin in plugins)
+                            CheckboxListTile(
+                              title: Text(plugin.name),
+                              value: temp.contains(plugin.moduleId),
+                              onChanged: (value) {
+                                setSheet(() {
+                                  if (value == true) {
+                                    temp.add(plugin.moduleId);
+                                  } else {
+                                    temp.remove(plugin.moduleId);
+                                  }
+                                });
+                              },
+                            ),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                      child: FilledButton(
+                        onPressed: () => Navigator.of(context).pop(true),
+                        child: const Text('Done'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+    if (changed != true || !mounted) return;
+    setState(() {
+      _selectedPlugins = temp.isEmpty ? Set.of(all) : temp;
+    });
+    await state.saveSearchSelection(
+      _selectedPlugins,
+      _typesForChip[_type] ?? const <String>{},
+    );
+    final query = _resultsQuery ?? _controller.text.trim();
+    if (query.isNotEmpty && _resultsQuery != null) _runSearch(query);
+  }
+
+  void _setType(String type) {
+    setState(() => _type = type);
+    final state = context.read<AppState>();
+    unawaited(state.saveSearchSelection(
+      _selectedPlugins,
+      _typesForChip[type] ?? const <String>{},
+    ));
+    final query = _resultsQuery;
+    if (query != null) _runSearch(query);
+  }
+
+  Future<void> _removeHistory(String query) async {
+    final state = context.read<AppState>();
+    await state.deleteSearchHistory(query);
+    await _loadHistory();
+    if (!mounted) return;
+    setState(() {
+      _suggestions = _controller.text.trim().isEmpty
+          ? const []
+          : buildSuggestions(
+              query: _controller.text,
+              history: _history,
+              local: _localTitles(),
+              tmdb: _tmdbItems,
+            );
+    });
+  }
+
+  Future<void> _clearHistory() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Clear search history?'),
+        content: const Text('Every saved search on this device is removed.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Clear'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await context.read<AppState>().clearSearchHistory();
+    await _loadHistory();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Build
+  // ---------------------------------------------------------------------------
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    if (!state.searchV2) {
+      return LegacySearchScreen(
+        initialQuery: widget.initialQuery,
+        initialSelectedPlugins: widget.initialSelectedPlugins,
+        embedded: widget.embedded,
+      );
+    }
+
+    final Widget body;
+    if (_resultsQuery != null) {
+      body = _buildResults(state);
+    } else if (_controller.text.trim().isEmpty) {
+      body = _buildEmpty(state);
+    } else {
+      body = _buildSuggestions(state);
+    }
+
+    final content = SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: _SearchField(
+                controller: _controller,
+                focusNode: _focus,
+                onChanged: _onChanged,
+                onSubmitted: (_) => _submitField(),
+                onClear: clearText,
+              ),
+            ),
+            _FilterRow(
+              pluginLabel: _pluginChipLabel,
+              onPlugins: _openPluginPicker,
+              type: _type,
+              onType: _setType,
+            ),
+            Expanded(
+              child: NotificationListener<ScrollNotification>(
+                onNotification: (notification) {
+                  if (notification is ScrollStartNotification &&
+                      notification.dragDetails != null) {
+                    _focus.unfocus();
+                  }
+                  return false;
+                },
+                child: body,
+              ),
+            ),
+          ],
+        ),
+      );
+    // As a tab the shell handles back centrally (see Shell), because a
+    // PopScope here would stay registered even while another tab is visible.
+    if (widget.embedded) return content;
+    return PopScope(
+      canPop: _controller.text.isEmpty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) clearText();
+      },
+      child: content,
+    );
+  }
+
+  Widget _buildEmpty(AppState state) {
+    final recent = _history.take(10).toList(growable: false);
+    final trending = _trending;
+    if (!_historyLoaded) {
+      return ListView(
+        padding: const EdgeInsets.all(16),
+        children: const [
+          _SkeletonLine(width: 140),
+          SizedBox(height: 16),
+          _SkeletonLine(width: double.infinity),
+          SizedBox(height: 12),
+          _SkeletonLine(width: double.infinity),
+        ],
+      );
+    }
+    if (recent.isEmpty && trending.isEmpty) {
+      return EmptyState(
+        icon: Icons.search,
+        title: 'Find something to watch',
+        body: state.enabledModules.isEmpty
+            ? 'Install a plugin in Settings → Models, then search here.'
+            : 'Type a title — even part of one. Your history will appear here.',
+
+      );
+    }
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 96),
+      children: [
+        if (recent.isNotEmpty) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 8, 0),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Recent searches',
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: _clearHistory,
+                  child: const Text('Clear all'),
+                ),
+              ],
+            ),
+          ),
+          for (final entry in recent)
+            _HistoryRow(
+              entry: entry,
+              onTap: () => _runSearch(entry.query),
+              onEdit: () => _editSuggestion(entry.query),
+              onRemove: () => _removeHistory(entry.query),
+            ),
+        ],
+        if (trending.isNotEmpty) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 18, 16, 8),
+            child: Text(
+              'Trending',
+              style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final item in trending)
+                  ActionChip(
+                    label: Text(item.text),
+                    onPressed: () => _runSearch(item.text),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildSuggestions(AppState state) {
+    final query = _controller.text.trim();
+    final suggestions = _suggestions;
+    final plugin = _pluginChipLabel;
+    return ListView(
+      padding: const EdgeInsets.only(top: 4, bottom: 96),
+      children: [
+        if (suggestions.isEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
+            child: Text(
+              'No local matches yet. Press search to look in $plugin.',
+              style: const TextStyle(fontSize: 12.5, color: Colors.white54),
+            ),
+          )
+        else
+          AnimatedSize(
+            duration: const Duration(milliseconds: 150),
+            alignment: Alignment.topCenter,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final suggestion in suggestions)
+                  _SuggestionRow(
+                    suggestion: suggestion,
+                    query: query,
+                    onTap: () => _runSearch(suggestion.query),
+                    onEdit: () => _editSuggestion(suggestion.query),
+                  ),
+              ],
+            ),
+          ),
+        ListTile(
+          leading: const Icon(Icons.search),
+          title: Text(
+            'Search "$query" in $plugin',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          onTap: () => _runSearch(query),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildResults(AppState state) {
+    final blocks = _blocks;
+    final anyItems = blocks.values.any((b) => b.items.isNotEmpty);
+    final allDone = !_searching && blocks.values.every((b) => !b.loading);
+    final allFailed = allDone && blocks.values.every((b) => b.error != null);
+
+    if (allDone && !anyItems && (allFailed || blocks.values.every((b) => b.items.isEmpty))) {
+      return _NoResults(
+        query: _resultsQuery ?? '',
+        offline: _offline,
+        anyPluginAnswered: blocks.values.any((b) => b.error == null && b.loading == false && b.items.isEmpty),
+        onSearchAll: _searchAllPlugins,
+      );
+    }
+
+    final grouped = state.groupedSearchResults;
+    final ids = blocks.keys.toList();
+    if (!grouped) {
+      final tiles = <({String pluginId, String pluginName, MediaItem item})>[];
+      for (final id in ids) {
+        for (final item in blocks[id]!.items) {
+          tiles.add((pluginId: id, pluginName: blocks[id]!.name, item: item));
+        }
+      }
+      return CustomScrollView(
+        slivers: [
+          if (_offline)
+            const SliverToBoxAdapter(child: _OfflineNote()),
+          if (_searching && tiles.isEmpty)
+            const SliverToBoxAdapter(child: _PluginSkeleton()),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 96),
+            sliver: SliverGrid(
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 3,
+                childAspectRatio: 0.52,
+                crossAxisSpacing: 10,
+                mainAxisSpacing: 14,
+              ),
+              delegate: SliverChildBuilderDelegate(
+                (context, index) {
+                  final tile = tiles[index];
+                  return _ResultTile(
+                    item: tile.item,
+                    pluginBadge: tile.pluginName,
+                    onTap: () => _openResult(tile.pluginId, tile.item),
+                  );
+                },
+                childCount: tiles.length,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return CustomScrollView(
+      slivers: [
+        if (_offline) const SliverToBoxAdapter(child: _OfflineNote()),
+        for (final id in ids)
+          SliverMainAxisGroup(
+            slivers: [
+              SliverPersistentHeader(
+                pinned: true,
+                delegate: _SectionHeaderDelegate(
+                  height: 46,
+                  child: _PluginHeader(
+                    name: blocks[id]!.name,
+                    count: blocks[id]!.items.length,
+                    loading: blocks[id]!.loading,
+                    error: blocks[id]!.error,
+                    onRetry: () => _retryPlugin(id),
+                  ),
+                ),
+              ),
+              if (blocks[id]!.loading)
+                const SliverToBoxAdapter(child: _PluginSkeleton())
+              else if (blocks[id]!.items.isEmpty)
+                const SliverToBoxAdapter(child: SizedBox.shrink())
+              else
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                  sliver: SliverGrid(
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 3,
+                      childAspectRatio: 0.52,
+                      crossAxisSpacing: 10,
+                      mainAxisSpacing: 14,
+                    ),
+                    delegate: SliverChildBuilderDelegate(
+                      (context, index) {
+                        final item = blocks[id]!.items[index];
+                        return _ResultTile(
+                          item: item,
+                          onTap: () => _openResult(id, item),
+                        );
+                      },
+                      childCount: blocks[id]!.items.length,
+                    ),
+                  ),
+                ),
+              if (blocks[id]!.hasMore)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                    child: OutlinedButton(
+                      onPressed: blocks[id]!.loadingMore
+                          ? null
+                          : () => _loadMore(id),
+                      child: blocks[id]!.loadingMore
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child:
+                                  CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Text('Load more'),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Widgets
+// ---------------------------------------------------------------------------
+
+class _SearchField extends StatelessWidget {
+  const _SearchField({
+    required this.controller,
+    required this.focusNode,
+    required this.onChanged,
+    required this.onSubmitted,
+    required this.onClear,
+  });
+
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  final ValueChanged<String> onChanged;
+  final ValueChanged<String> onSubmitted;
+  final VoidCallback onClear;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<TextEditingValue>(
+      valueListenable: controller,
+      builder: (context, value, _) {
+        return Container(
+          height: 56,
+          decoration: BoxDecoration(
+            color: const Color(0xFF15161E),
+            borderRadius: BorderRadius.circular(16),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(
+            children: [
+              const Icon(Icons.search, color: Colors.white54),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextField(
+                  controller: controller,
+                  focusNode: focusNode,
+                  textInputAction: TextInputAction.search,
+                  onChanged: onChanged,
+                  onSubmitted: onSubmitted,
+                  style: const TextStyle(fontSize: 15),
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    hintText: 'Search movies, series, anime',
+                    hintMaxLines: 1,
+                    border: InputBorder.none,
+                    contentPadding: EdgeInsets.zero,
+                  ),
+                ),
+              ),
+              if (value.text.isNotEmpty)
+                IconButton(
+                  tooltip: 'Clear',
+                  icon: const Icon(Icons.close, color: Colors.white54),
+                  onPressed: onClear,
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _FilterRow extends StatelessWidget {
+  const _FilterRow({
+    required this.pluginLabel,
+    required this.onPlugins,
+    required this.type,
+    required this.onType,
+  });
+
+  final String pluginLabel;
+  final VoidCallback onPlugins;
+  final String type;
+  final ValueChanged<String> onType;
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+      child: Row(
+        children: [
+          ActionChip(
+            avatar: const Icon(Icons.extension_outlined, size: 16),
+            label: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 150),
+              child: Text(
+                pluginLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            onPressed: onPlugins,
+          ),
+          const SizedBox(width: 12),
+          for (final chip in _typeChips) ...[
+            ChoiceChip(
+              label: Text(chip.label),
+              selected: chip.key == type,
+              onSelected: (_) => onType(chip.key),
+            ),
+            const SizedBox(width: 8),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _HistoryRow extends StatelessWidget {
+  const _HistoryRow({
+    required this.entry,
+    required this.onTap,
+    required this.onEdit,
+    required this.onRemove,
+  });
+
+  final SearchHistoryEntry entry;
+  final VoidCallback onTap;
+  final VoidCallback onEdit;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      onLongPress: onEdit,
+      child: SizedBox(
+        height: 56,
+        child: Padding(
+          padding: const EdgeInsets.only(left: 16, right: 4),
+          child: Row(
+            children: [
+              const Icon(Icons.history, size: 20, color: Colors.white38),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Text(
+                  entry.query,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 14),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Edit in search bar',
+                icon: const Icon(Icons.north_west, size: 18),
+                onPressed: onEdit,
+              ),
+              IconButton(
+                tooltip: 'Remove',
+                icon: const Icon(Icons.close, size: 18),
+                onPressed: onRemove,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SuggestionRow extends StatelessWidget {
+  const _SuggestionRow({
+    required this.suggestion,
+    required this.query,
+    required this.onTap,
+    required this.onEdit,
+  });
+
+  final SearchSuggestion suggestion;
+  final String query;
+  final VoidCallback onTap;
+  final VoidCallback onEdit;
+
+  IconData get _icon {
+    switch (suggestion.kind) {
+      case SuggestionKind.history:
+        return Icons.history;
+      case SuggestionKind.local:
+        return Icons.bookmark_border;
+      case SuggestionKind.tmdb:
+        return Icons.public;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      onLongPress: onEdit,
+      child: SizedBox(
+        height: 56,
+        child: Padding(
+          padding: const EdgeInsets.only(left: 16, right: 4),
+          child: Row(
+            children: [
+              if (suggestion.poster != null && suggestion.poster!.isNotEmpty)
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: Image.network(
+                    suggestion.poster!,
+                    width: 32,
+                    height: 44,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => SizedBox(
+                      width: 32,
+                      height: 44,
+                      child: Icon(_icon, size: 18, color: Colors.white38),
+                    ),
+                  ),
+                )
+              else
+                SizedBox(
+                  width: 32,
+                  child: Icon(_icon, size: 20, color: Colors.white38),
+                ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _HighlightedTitle(
+                  title: suggestion.title,
+                  query: query,
+                  style: const TextStyle(fontSize: 14),
+                ),
+              ),
+              if (suggestion.year != null || suggestion.typeLabel != null)
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: Text(
+                    [
+                      if (suggestion.typeLabel != null) suggestion.typeLabel!,
+                      if (suggestion.year != null) suggestion.year!,
+                    ].join(' · '),
+                    style: const TextStyle(fontSize: 11, color: Colors.white38),
+                  ),
+                ),
+              IconButton(
+                tooltip: 'Edit in search bar',
+                icon: const Icon(Icons.north_west, size: 18),
+                onPressed: onEdit,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HighlightedTitle extends StatelessWidget {
+  const _HighlightedTitle({
+    required this.title,
+    required this.query,
+    required this.style,
+  });
+
+  final String title;
+  final String query;
+  final TextStyle style;
+
+  @override
+  Widget build(BuildContext context) {
+    final words = title.split(RegExp(r'\s+'));
+    final matched = matchedWordIndexes(title, query);
+    return Text.rich(
+      TextSpan(
+        children: [
+          for (var i = 0; i < words.length; i++)
+            TextSpan(
+              text: i == 0 ? words[i] : ' ${words[i]}',
+              style: matched.contains(i)
+                  ? style.copyWith(fontWeight: FontWeight.w800)
+                  : style,
+            ),
+        ],
+      ),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
+  }
+}
+
+class _ResultTile extends StatelessWidget {
+  const _ResultTile({required this.item, required this.onTap, this.pluginBadge});
+
+  final MediaItem item;
+  final VoidCallback onTap;
+  final String? pluginBadge;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final poster = item.poster ?? '';
+    final year = _yearOf(item.subtitle);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (poster.isEmpty)
+                    const ColoredBox(
+                      color: Color(0xFF1C1E27),
+                      child: Icon(Icons.movie_outlined, color: Colors.white24),
+                    )
+                  else
+                    Image.network(
+                      poster,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => const ColoredBox(
+                        color: Color(0xFF1C1E27),
+                        child: Icon(
+                          Icons.movie_outlined,
+                          color: Colors.white24,
+                        ),
+                      ),
+                    ),
+                  if (pluginBadge != null)
+                    Positioned(
+                      left: 4,
+                      top: 4,
+                      right: 4,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.65),
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: Text(
+                          pluginBadge!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 8.5),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            item.title,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodySmall?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          if (year != null)
+            Text(
+              year,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 10, color: Colors.white38),
+            ),
+        ],
+      ),
+    );
+  }
+
+  String? _yearOf(String? subtitle) {
+    if (subtitle == null) return null;
+    final match = RegExp(r'(19|20)\d{2}').firstMatch(subtitle);
+    return match?.group(0);
+  }
+}
+
+class _PluginHeader extends StatelessWidget {
+  const _PluginHeader({
+    required this.name,
+    required this.count,
+    required this.loading,
+    required this.error,
+    required this.onRetry,
+  });
+
+  final String name;
+  final int count;
+  final bool loading;
+  final String? error;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      color: theme.scaffoldBackgroundColor,
+      padding: const EdgeInsets.fromLTRB(16, 8, 12, 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+            ),
+          ),
+          if (loading)
+            const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          else if (error != null)
+            TextButton(
+              onPressed: onRetry,
+              child: Text(
+                'Couldn\'t reach ${name.length > 14 ? '${name.substring(0, 14)}…' : name} · Retry',
+                style: const TextStyle(fontSize: 11.5),
+              ),
+            )
+          else
+            Text(
+              '$count',
+              style: const TextStyle(fontSize: 12, color: Colors.white38),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SectionHeaderDelegate extends SliverPersistentHeaderDelegate {
+  _SectionHeaderDelegate({required this.height, required this.child});
+
+  final double height;
+  final Widget child;
+
+  @override
+  double get minExtent => height;
+
+  @override
+  double get maxExtent => height;
+
+  @override
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) =>
+      SizedBox(height: height, child: child);
+
+  @override
+  bool shouldRebuild(covariant _SectionHeaderDelegate oldDelegate) =>
+      oldDelegate.child != child || oldDelegate.height != height;
+}
+
+class _OfflineNote extends StatelessWidget {
+  const _OfflineNote();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1C1E27),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: const Row(
+        children: [
+          Icon(Icons.cloud_off, size: 16, color: Colors.white54),
+          SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'You are offline. Plugin results need a connection; your saved '
+              'titles and history still work.',
+              style: TextStyle(fontSize: 11.5, color: Colors.white54),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _NoResults extends StatelessWidget {
+  const _NoResults({
+    required this.query,
+    required this.offline,
+    required this.anyPluginAnswered,
+    required this.onSearchAll,
+  });
+
+  final String query;
+  final bool offline;
+  final bool anyPluginAnswered;
+  final VoidCallback onSearchAll;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.all(24),
+      children: [
+        const SizedBox(height: 24),
+        const Icon(Icons.search_off, size: 40, color: Colors.white24),
+        const SizedBox(height: 14),
+        Text(
+          offline
+              ? 'You are offline'
+              : 'No results for "$query"',
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        const SizedBox(height: 10),
+        Text(
+          offline
+              ? 'Connect to the internet to search your plugins. Titles you '
+                  'already opened still appear as you type.'
+              : anyPluginAnswered
+                  ? 'Check the spelling, try fewer words, or search every '
+                      'installed plugin.'
+                  : 'None of the selected plugins answered. Try again or search '
+                      'every installed plugin.',
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: Colors.white54, height: 1.4),
+        ),
+        const SizedBox(height: 18),
+        Center(
+          child: FilledButton.icon(
+            onPressed: onSearchAll,
+            icon: const Icon(Icons.travel_explore),
+            label: const Text('Search all plugins'),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _PluginSkeleton extends StatelessWidget {
+  const _PluginSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 190,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+        itemCount: 5,
+        separatorBuilder: (_, __) => const SizedBox(width: 10),
+        itemBuilder: (context, index) => Container(
+          width: 110,
+          decoration: BoxDecoration(
+            color: const Color(0xFF1C1E27),
+            borderRadius: BorderRadius.circular(10),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SkeletonLine extends StatelessWidget {
+  const _SkeletonLine({required this.width});
+
+  final double width;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: width,
+      height: 14,
+      decoration: BoxDecoration(
+        color: const Color(0xFF1C1E27),
+        borderRadius: BorderRadius.circular(7),
+      ),
+    );
+  }
+}
+
+class _PluginBlock {
+  _PluginBlock({required this.name});
+
+  final String name;
+  bool loading = true;
+  bool loadingMore = false;
+  String? error;
+  List<MediaItem> items = const [];
+  int nextPage = 2;
+  bool hasMore = false;
+}
+

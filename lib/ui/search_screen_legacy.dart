@@ -14,8 +14,8 @@ import '../core/search/tmdb_suggestions.dart';
 import 'detail_screen.dart';
 import 'widgets.dart';
 
-class SearchScreen extends StatefulWidget {
-  const SearchScreen({
+class LegacySearchScreen extends StatefulWidget {
+  const LegacySearchScreen({
     super.key,
     this.initialQuery,
     this.initialSelectedPlugins,
@@ -30,10 +30,10 @@ class SearchScreen extends StatefulWidget {
   final bool embedded;
 
   @override
-  State<SearchScreen> createState() => _SearchScreenState();
+  State<LegacySearchScreen> createState() => _LegacySearchScreenState();
 }
 
-class _SearchScreenState extends State<SearchScreen> {
+class _LegacySearchScreenState extends State<LegacySearchScreen> {
   final TextEditingController _controller = TextEditingController();
   final FocusNode _focus = FocusNode();
   late SearchEngine _realEngine;
