@@ -219,7 +219,7 @@ jobs:
           echo "$BADGING" | sed -n '1,3p'
           PKG="$(echo "$BADGING" | awk -F"'" '/^package: name=/{print $2; exit}')"
           VC="$(echo "$BADGING" | awk -F"'" '/^package: name=/{print $4; exit}')"
-          VN="$(echo "$BADGING" | sed -n \"s/.*versionName='\([^']*\)'.*/\1/p\" | head -1)"
+          VN="$(echo "$BADGING" | grep -o "versionName='[^']*'" | head -1 | cut -d\"'\" -f2)"
           echo "package=$PKG versionCode=$VC versionName=$VN"
           # Tag/version-name gate: the installed app's version must equal the tag.
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
