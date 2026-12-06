@@ -149,6 +149,8 @@ class AppState extends ChangeNotifier {
     installed = await db.installedModules();
     library = await db.savedItems();
     downloadList = await db.downloads();
+    // Rescue partials from older builds: adopt the largest stray .part file.
+    await downloads.migratePartFiles();
     // Recover rows left 'running' after a kill.
     for (final e in downloadList.where((d) => d.status == 'running')) {
       await db.updateDownload(e.copyWith(status: 'queued'));
@@ -469,6 +471,32 @@ class AppState extends ChangeNotifier {
     await _reloadDownloads();
   }
 
+  /// Restarts a download from the beginning: deletes the partial file and
+  /// resets the row's progress to zero.
+  Future<void> restartDownload(DownloadEntry entry) async {
+    final id = entry.id;
+    if (id == null) return;
+    // Delete any partial file for this job.
+    try {
+      final root = await downloads.downloadRoot();
+      final folder = DownloadService.safeFolderName(entry.title);
+      final dirPath = folder.isEmpty ? root.path : p.join(root.path, folder);
+      final partFile =
+          File(p.join(dirPath, '${DownloadService.stableJobHash(entry.key)}.part'));
+      if (await partFile.exists()) await partFile.delete();
+    } catch (_) {}
+    await db.updateDownload(entry.copyWith(
+      status: 'queued',
+      bytesDone: 0,
+      resumeSegment: 0,
+      resumeOffset: 0,
+      error: '',
+      speedBps: 0,
+    ));
+    await _reloadDownloads();
+    unawaited(downloads.resume(id));
+  }
+
   void markPlaybackHostFailed(String url) {
     try {
       failedPlaybackHosts.add(Uri.parse(url).host);
@@ -620,6 +648,9 @@ class AppState extends ChangeNotifier {
   /// Live update download indicator.
   bool get updateIndicator =>
       kUpdateIndicator && settings['update.indicator'] != '0';
+
+  /// Safe resume: never discard a partial download unless the user asks.
+  bool get safeResume => kSafeResume && settings['downloads.safeResume'] != '0';
 
   bool get advancedSearch => settings['search.advanced'] != '0';
   bool get searchSuggestions => settings['search.suggestions'] != '0';

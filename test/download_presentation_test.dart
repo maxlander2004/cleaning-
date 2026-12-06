@@ -158,7 +158,7 @@ void main() {
     test('failed says so and offers retry', () {
       final line = statusLineFor(entry(status: 'failed'));
       expect(line.label, "Couldn't download");
-      expect(line.chip, 'Retry');
+      expect(line.chip, 'Resume');
     });
   });
 

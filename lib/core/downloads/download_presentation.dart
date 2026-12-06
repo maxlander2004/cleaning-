@@ -137,7 +137,7 @@ StatusLine statusLineFor(DownloadEntry entry) {
     case DownloadPhase.failed:
       return StatusLine(
         label: entry.status == 'canceled' ? 'Canceled' : "Couldn't download",
-        chip: 'Retry',
+        chip: 'Resume',
       );
   }
 }

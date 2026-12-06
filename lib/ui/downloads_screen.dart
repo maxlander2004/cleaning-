@@ -695,6 +695,34 @@ class _DownloadsV2State extends State<_DownloadsV2> {
       onDelete: () => _delete(entry),
       onDetails: () => _showDetails(context, entry),
       onPlay: entry.localPath == null ? null : () => _openPlayer(entry),
+      onRestart: () async {
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Restart from beginning?'),
+            content: Text(
+              'This discards ${formatBytes(entry.bytesDone)} and '
+              're-downloads from the start.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Keep'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Restart'),
+              ),
+            ],
+          ),
+        );
+        if (ok == true) {
+          await _state.restartDownload(entry);
+          if (context.mounted) {
+            showSnack(context, 'Restarting download.');
+          }
+        }
+      },
     );
     return Dismissible(
       key: ValueKey('dismiss-${entry.key}'),
@@ -1110,6 +1138,7 @@ class _DownloadRow extends StatelessWidget {
     required this.onDelete,
     required this.onDetails,
     required this.onPlay,
+    this.onRestart,
     this.selectMode = false,
     this.selected = false,
     this.onToggleSelect,
@@ -1124,6 +1153,7 @@ class _DownloadRow extends StatelessWidget {
   final VoidCallback onDelete;
   final VoidCallback onDetails;
   final VoidCallback? onPlay;
+  final VoidCallback? onRestart;
   final bool selectMode;
   final bool selected;
   final VoidCallback? onToggleSelect;
@@ -1202,6 +1232,7 @@ class _DownloadRow extends StatelessWidget {
                         onDetails: onDetails,
                         onDelete: onDelete,
                         onPlay: onPlay,
+                        onRestart: onRestart,
                       ),
                     ],
                   ],
@@ -1373,8 +1404,8 @@ class _RowAction extends StatelessWidget {
         tooltip = 'Resume';
         break;
       case DownloadPhase.failed:
-        icon = Icons.refresh;
-        tooltip = 'Retry';
+        icon = Icons.play_circle_outline;
+        tooltip = 'Resume';
         break;
       case DownloadPhase.done:
         icon = Icons.play_circle_outline;
@@ -1399,12 +1430,14 @@ class _RowMenu extends StatelessWidget {
     required this.onDetails,
     required this.onDelete,
     required this.onPlay,
+    this.onRestart,
   });
 
   final DownloadEntry entry;
   final VoidCallback onDetails;
   final VoidCallback onDelete;
   final VoidCallback? onPlay;
+  final VoidCallback? onRestart;
 
   @override
   Widget build(BuildContext context) {
@@ -1422,6 +1455,9 @@ class _RowMenu extends StatelessWidget {
               break;
             case 'play':
               onPlay?.call();
+              break;
+            case 'restart':
+              onRestart?.call();
               break;
             case 'delete':
               onDelete();
@@ -1446,6 +1482,18 @@ class _RowMenu extends StatelessWidget {
                 contentPadding: EdgeInsets.zero,
                 leading: Icon(Icons.play_arrow, size: 20),
                 title: Text('Play from file'),
+              ),
+            ),
+          if (entry.status != 'done')
+            PopupMenuItem(
+              value: 'restart',
+              child: ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.restart_alt, size: 20),
+                title: Text(
+                  'Restart from beginning (discards ${formatBytes(entry.bytesDone)})',
+                ),
               ),
             ),
           const PopupMenuItem(

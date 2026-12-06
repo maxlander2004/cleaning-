@@ -523,12 +523,12 @@ class DownloadService {
         if (!await root.exists()) await root.create(recursive: true);
       }
       var jobHash = sha256
-          .convert(utf8.encode('${entry.key}|${entry.url}'))
+          .convert(utf8.encode(entry.key))
           .toString()
           .substring(0, 16);
       // Group downloads by title under the chosen folder so a series lands in
       // one folder (e.g. "Naruto") instead of a hash-named directory.
-      final folderName = _safeFolderName(entry.title);
+      final folderName = safeFolderName(entry.title);
       var jobDir = Directory(p.join(root.path, folderName.isEmpty ? jobHash : folderName));
       if (!await jobDir.exists()) await jobDir.create(recursive: true);
       var target = File(p.join(jobDir.path, '$jobHash.part'));
@@ -651,7 +651,6 @@ class DownloadService {
             url: playable,
             kind: looksHls ? 'hls' : 'file',
             headers: pageHeaders,
-            bytesDone: 0,
             error: '',
             debugLog:
                 '${current.debugLog ?? ''}\nFollowed player page to: $playable',
@@ -659,14 +658,14 @@ class DownloadService {
           await _db.updateDownload(current);
           _changes.add(null);
           jobHash = sha256
-              .convert(utf8.encode('${entry.key}|${entry.url}'))
+              .convert(utf8.encode(entry.key))
               .toString()
               .substring(0, 16);
           jobDir = Directory(p.join(
             root.path,
-            _safeFolderName(entry.title).isEmpty
+            safeFolderName(entry.title).isEmpty
                 ? jobHash
-                : _safeFolderName(entry.title),
+                : safeFolderName(entry.title),
           ));
           if (!await jobDir.exists()) await jobDir.create(recursive: true);
           target = File(p.join(jobDir.path, '$jobHash.part'));
@@ -682,15 +681,22 @@ class DownloadService {
             final refreshed = await _refreshEntry(entry);
             if (refreshed != null) {
               entry = refreshed;
+              // Resume on the new URL: keep the partial file and bytesDone.
+              final keptBytes = current.bytesDone > 0
+                  ? current.bytesDone
+                  : (await target.exists() ? await target.length() : 0);
               current = current.copyWith(
                 url: refreshed.url,
                 headers: refreshed.headers,
                 kind: refreshed.kind,
                 quality: refreshed.quality,
-                bytesDone: 0,
-                bytesTotal: refreshed.bytesTotal,
+                bytesDone: keptBytes,
+                bytesTotal: refreshed.bytesTotal > 0
+                    ? refreshed.bytesTotal
+                    : current.bytesTotal,
                 totalIsEstimate: refreshed.totalIsEstimate,
-                debugLog: refreshed.debugLog,
+                debugLog:
+                    '${current.debugLog ?? ''}\nResumed on refreshed link: $keptBytes bytes kept',
                 resumeToken: null,
                 error: '',
               );
@@ -698,15 +704,33 @@ class DownloadService {
               _changes.add(null);
               // Recompute the job folder for the new URL.
               jobHash = sha256
-                  .convert(utf8.encode('${entry.key}|${entry.url}'))
+                  .convert(utf8.encode(entry.key))
                   .toString()
                   .substring(0, 16);
-              jobDir = Directory(p.join(root.path, _safeFolderName(entry.title).isEmpty ? jobHash : _safeFolderName(entry.title)));
+              jobDir = Directory(p.join(root.path, safeFolderName(entry.title).isEmpty ? jobHash : safeFolderName(entry.title)));
               if (!await jobDir.exists()) await jobDir.create(recursive: true);
               target = File(p.join(jobDir.path, '$jobHash.part'));
               attempt = 0;
               continue;
             }
+          }
+          // Network loss is not a failure: keep the partial and wait.
+          if (_isConnectivityError(error)) {
+            final savedBytes = current.bytesDone > 0
+                ? current.bytesDone
+                : (await target.exists() ? await target.length() : 0);
+            current = current.copyWith(
+              status: 'paused',
+              error: 'Waiting for network - ${_formatBytes(savedBytes)} saved',
+              speedBps: 0,
+              bytesDone: savedBytes,
+            );
+            await _db.updateDownload(current);
+            _changes.add(null);
+            final wifiOnly = entry.wifiOnly || (_wifiOnlyById[id ?? -1] ?? false);
+            await _waitForNetwork(wifiOnly, token);
+            attempt = 0;
+            continue;
           }
           attempt++;
           if (attempt >= maxAttempts) rethrow;
@@ -741,7 +765,7 @@ class DownloadService {
       );
       await _db.updateDownload(current);
     } on _PauseSignal {
-      current = current.copyWith(status: 'paused', error: '');
+      current = current.copyWith(status: 'paused');
       await _db.updateDownload(current);
     } on _CancelSignal {
       current = current.copyWith(status: 'canceled', error: 'canceled');
@@ -771,20 +795,58 @@ class DownloadService {
     var existing = await target.exists() ? await target.length() : 0;
     final storedMeta = id == null ? entry.resumeToken : entry.resumeToken;
     final baseHeaders = _mergedHeaders(entry.headers, entry.url);
+    // If-Range only for a strong ETag (no W/ prefix). For a weak validator or
+    // Last-Modified, fall back to trusting Content-Range on the response.
+    final strongMeta = storedMeta != null && !storedMeta.trim().startsWith('W/');
     final requestHeaders = <String, String>{
       ...baseHeaders,
       if (existing > 0) 'Range': 'bytes=$existing-',
-      if (existing > 0 && storedMeta != null) 'If-Range': storedMeta,
+      if (existing > 0 && storedMeta != null && strongMeta) 'If-Range': storedMeta!,
     };
-    final response = await _dio.get<ResponseBody>(
-      entry.url,
-      cancelToken: token,
-      options: Options(
-        responseType: ResponseType.stream,
-        headers: requestHeaders,
-        validateStatus: (status) => status != null && status < 500,
-      ),
-    );
+    // Trust the file length on disk for the resume point.
+    if (existing > 0) {
+      final onDisk = await target.exists() ? await target.length() : 0;
+      if (onDisk > 0 && onDisk != existing) existing = onDisk;
+    }
+
+    Response<ResponseBody> response;
+    var rangeRetries = 0;
+    while (true) {
+      final strongMeta2 = storedMeta != null && !storedMeta.trim().startsWith('W/');
+      final rh = <String, String>{
+        ...baseHeaders,
+        if (existing > 0) 'Range': 'bytes=$existing-',
+        if (existing > 0 && storedMeta != null && strongMeta2) 'If-Range': storedMeta!,
+      };
+      response = await _dio.get<ResponseBody>(
+        entry.url,
+        cancelToken: token,
+        options: Options(
+          responseType: ResponseType.stream,
+          headers: rh,
+          validateStatus: (status) => status != null && status < 500,
+        ),
+      );
+      if (response.statusCode != 416) break;
+      final cr = response.headers.value('content-range');
+      int? total;
+      if (cr != null && cr.contains('/')) {
+        total = int.tryParse(cr.split('/').last.trim());
+      }
+      if (total != null && total > 0 && existing >= total) {
+        return total;
+      }
+      if (rangeRetries == 0) {
+        // Retry once from the actual file length.
+        final onDisk = await target.exists() ? await target.length() : existing;
+        if (onDisk != existing) {
+          existing = onDisk;
+          rangeRetries++;
+          continue;
+        }
+      }
+      throw DownloadException('Download range not satisfiable (416).');
+    }
 
     final statusCode = response.statusCode ?? 0;
     if (statusCode == 401 || statusCode == 403) {
@@ -799,18 +861,6 @@ class DownloadService {
       );
     }
     final body = response.data;
-    if (response.statusCode == 416) {
-      // Range not satisfiable: verify size and complete or fail.
-      final contentRange = response.headers.value('content-range');
-      int? total;
-      if (contentRange != null && contentRange.contains('/')) {
-        total = int.tryParse(contentRange.split('/').last.trim());
-      }
-      if (total != null && total > 0 && existing >= total) {
-        return total;
-      }
-      throw DownloadException('Download range not satisfiable (416).');
-    }
     if (body == null) throw DownloadException('Empty response body.');
     final ct = response.headers.value('content-type') ?? '';
     if (ct.toLowerCase().contains('text/html')) {
@@ -833,25 +883,52 @@ class DownloadService {
     final newMeta = response.headers.value('etag') ??
         response.headers.value('last-modified');
     if (id != null && newMeta != null) {
-      // Reject resume if the resource changed.
-      if (storedMeta != null && storedMeta != newMeta && existing > 0) {
-        existing = 0;
-      }
-      // Persist the validator so a later process can resume too.
+      // Do not discard progress just because the validator changed (different
+      // CDN nodes return different ETags). Persist the new validator.
       await _db.updateDownload(entry.copyWith(resumeToken: newMeta, status: 'running'));
     }
 
-    final append = existing > 0 && response.statusCode == 206;
-    if (!append) existing = 0;
-    var length = int.tryParse(
-          response.headers.value(Headers.contentLengthHeader) ?? '',
-        ) ??
-        0;
+    // Handle 200-instead-of-206 while a partial exists: never overwrite.
+    if (existing > 0 && response.statusCode != 206) {
+      // Server did not honor Range. Keep the partial and ask.
+      final reason = 'Restart: server returned ${response.statusCode} to a Range request';
+      if (id != null) {
+        await _db.updateDownload(entry.copyWith(
+          status: 'paused',
+          bytesDone: existing,
+          error: 'Waiting - server doesn\'t support resume',
+          debugLog: '${entry.debugLog ?? ''}\n$reason',
+        ));
+      }
+      throw _PauseSignal();
+    }
+
+    // If the Content-Range TOTAL differs from the stored total, the file changed.
     final contentRange = response.headers.value('content-range');
     int? rangeTotal;
     if (contentRange != null && contentRange.contains('/')) {
       rangeTotal = int.tryParse(contentRange.split('/').last.trim());
     }
+    if (existing > 0 && rangeTotal != null && rangeTotal > 0 &&
+        entry.bytesTotal > 0 && rangeTotal != entry.bytesTotal) {
+      final reason =
+          'Restart: total changed ${entry.bytesTotal}->${rangeTotal}';
+      if (id != null) {
+        await _db.updateDownload(entry.copyWith(
+          status: 'paused',
+          bytesDone: existing,
+          error: 'Waiting - file changed on server',
+          debugLog: '${entry.debugLog ?? ''}\n$reason',
+        ));
+      }
+      throw _PauseSignal();
+    }
+
+    final append = existing > 0 && response.statusCode == 206;
+    var length = int.tryParse(
+          response.headers.value(Headers.contentLengthHeader) ?? '',
+        ) ??
+        0;
     var total = rangeTotal != null && rangeTotal > 0
         ? rangeTotal
         : (length != null && length > 0
@@ -866,10 +943,27 @@ class DownloadService {
       mode: append ? FileMode.append : FileMode.write,
     );
     var done = existing;
+    var lastFlushBytes = existing;
+    var lastFlushTime = DateTime.now();
     try {
       await for (final chunk in body.stream) {
         sink.add(chunk);
         done += chunk.length;
+        final now = DateTime.now();
+        if (done - lastFlushBytes >= 1024 * 1024 ||
+            now.difference(lastFlushTime).inMilliseconds >= 2000) {
+          await sink.flush();
+          lastFlushBytes = done;
+          lastFlushTime = now;
+          // persist progress
+          if (id != null) {
+            await _db.updateDownload(entry.copyWith(
+              status: 'running',
+              bytesDone: done,
+              bytesTotal: total > 0 ? total : entry.bytesTotal,
+            ));
+          }
+        }
         // Stop as soon as the known Content-Length/Range total is reached.
         if (total > 0 && done >= total) {
           await progress(done, total);
@@ -950,17 +1044,30 @@ class DownloadService {
       estimatedTotal = (bandwidth / 8 * totalDuration).round();
     }
 
-    // Resume state.
-    final startSegment = entry.resumeSegment.clamp(0, parsed.segments.length);
-    var resumeOffset = entry.resumeOffset;
-    if (resumeOffset <= 0) resumeOffset = entry.bytesDone;
-    if (resumeOffset < 0) resumeOffset = 0;
-
     final jobHash = sha256
-        .convert(utf8.encode('${entry.key}|${entry.url}'))
+        .convert(utf8.encode(entry.key))
         .toString()
         .substring(0, 16);
     final partFile = File(p.join(jobDir.path, '$jobHash.part'));
+
+    // Resume state.
+    var startSegment = entry.resumeSegment.clamp(0, parsed.segments.length);
+    var resumeOffset = entry.resumeOffset;
+    if (resumeOffset <= 0) resumeOffset = entry.bytesDone;
+    if (resumeOffset < 0) resumeOffset = 0;
+    // Trust the file length on disk for HLS resume.
+    if (startSegment > 0 && await partFile.exists()) {
+      final onDisk = await partFile.length();
+      if (onDisk < resumeOffset) resumeOffset = onDisk;
+      if (onDisk == 0) {
+        startSegment = 0;
+        resumeOffset = 0;
+      }
+    } else if (startSegment > 0 && !await partFile.exists()) {
+      // Partial missing: don't skip into a fresh file.
+      startSegment = 0;
+      resumeOffset = 0;
+    }
 
     // Truncate the partial file to the last completed segment boundary.
     RandomAccessFile raf;
@@ -1462,7 +1569,7 @@ class DownloadService {
     return '$stem.$extension';
   }
 
-  static String _safeFolderName(String title) {
+  static String safeFolderName(String title) {
     // Use the part before " - " so episodes of one series share a folder.
     final base = title.split(' - ').first.trim();
     final cleaned = base
@@ -1483,12 +1590,54 @@ class DownloadService {
     return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
   }
 
+  bool _isConnectivityError(Object error) {
+    if (error is DioException) {
+      final t = error.type;
+      if (t == DioExceptionType.connectionError ||
+          t == DioExceptionType.connectionTimeout ||
+          t == DioExceptionType.receiveTimeout ||
+          t == DioExceptionType.sendTimeout) {
+        return true;
+      }
+    }
+    if (error is SocketException || error is HandshakeException) return true;
+    final text = error.toString().toLowerCase();
+    return text.contains('socketexception') ||
+        text.contains('connection reset') ||
+        text.contains('software caused connection abort') ||
+        text.contains('network is unreachable') ||
+        text.contains('handshakeexception');
+  }
+
+  Future<void> _waitForNetwork(bool wifiOnly, CancelToken token) async {
+    final deadline = DateTime.now().add(const Duration(days: 3));
+    while (DateTime.now().isBefore(deadline)) {
+      if (token.isCancelled) return;
+      bool ok;
+      if (wifiOnly) {
+        ok = await _isWifi();
+      } else {
+        final r = await Connectivity().checkConnectivity();
+        ok = r.isNotEmpty && !r.contains(ConnectivityResult.none);
+      }
+      if (ok) return;
+      try {
+        await Connectivity().onConnectivityChanged.first.timeout(
+              const Duration(seconds: 30),
+            );
+      } on TimeoutException {
+        // keep polling
+      } on Object {
+        await Future<void>.delayed(const Duration(seconds: 5));
+      }
+    }
+  }
+
   bool _isExpiredError(Object error) {
     final text = error.toString().toLowerCase();
     return text.contains('404') ||
         text.contains('410') ||
         text.contains('expired') ||
-        text.contains('range not satisfiable') ||
         // A page or a refusal usually means the signed link went stale.
         text.contains('html page') ||
         text.contains('refused the download');
@@ -1607,6 +1756,35 @@ class DownloadService {
     }
     return merged;
   }
+
+  Future<void> migratePartFiles() async {
+    final root = await downloadRoot();
+    for (final entry in await _db.downloads()) {
+      if (entry.status == 'done') continue;
+      final folder = safeFolderName(entry.title);
+      final dirPath = folder.isEmpty ? root.path : p.join(root.path, folder);
+      final dir = Directory(dirPath);
+      if (!await dir.exists()) continue;
+      final stableName = '${stableJobHash(entry.key)}.part';
+      final stableFile = File(p.join(dirPath, stableName));
+      if (await stableFile.exists()) continue;
+      final candidates = <File>[];
+      await for (final e in dir.list()) {
+        if (e is File && e.path.endsWith('.part')) {
+          final name = p.basename(e.path);
+          if (name != stableName) candidates.add(e);
+        }
+      }
+      if (candidates.length == 1) {
+        try {
+          await candidates.first.rename(stableFile.path);
+        } catch (_) {}
+      }
+    }
+  }
+
+  static String stableJobHash(String key) =>
+      sha256.convert(utf8.encode(key)).toString().substring(0, 16);
 
   Future<void> dispose() async {
     for (final token in _tokens.values) {
