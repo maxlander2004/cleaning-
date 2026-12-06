@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'catalogue/catalogue_client.dart';
+import 'feature_flags.dart';
 import 'catalogue/module_installer.dart';
 import 'db/app_database.dart';
 import 'downloads/download_service.dart';
@@ -58,6 +59,10 @@ class AppState extends ChangeNotifier {
   Map<String, String> settings = const {};
   UpdateInfo? pendingUpdate;
   UpdateCheckResult? lastUpdateCheck;
+
+  /// True once the first download list has been read, so the screen can show
+  /// skeleton rows instead of an empty state while the queue loads.
+  bool downloadsLoaded = false;
 
   bool loadingCatalogue = false;
   String? catalogueError;
@@ -148,6 +153,7 @@ class AppState extends ChangeNotifier {
       await db.updateDownload(e.copyWith(status: 'queued'));
     }
     downloadList = await db.downloads();
+    downloadsLoaded = true;
     continueWatchingList = await db.continueWatching();
     _downloadSubscription = downloads.changes.listen((_) {
       unawaited(_reloadDownloads());
@@ -534,6 +540,9 @@ class AppState extends ChangeNotifier {
     await setSetting('search.selectedPlugins', plugins.join(','));
     await setSetting('search.selectedTypes', types.join(','));
   }
+
+  /// The compact downloads layout, unless this device turned it off.
+  bool get downloadsV2 => kDownloadsV2 && settings['downloads.v2'] != '0';
 
   bool get advancedSearch => settings['search.advanced'] != '0';
   bool get searchSuggestions => settings['search.suggestions'] != '0';
