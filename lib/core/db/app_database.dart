@@ -1,6 +1,8 @@
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
+import '../search/search_text.dart';
+
 /// A module that has been unpacked on disk and registered.
 class InstalledModule {
   const InstalledModule({
@@ -171,6 +173,34 @@ class ContinueWatchingEntry {
         hidden: (row['hidden'] as int?) == 1,
         completed: (row['completed'] as int?) == 1,
       );
+}
+
+/// One saved search query.
+class SearchHistoryEntry {
+  const SearchHistoryEntry({
+    required this.query,
+    required this.normalized,
+    required this.searchedAt,
+    required this.useCount,
+  });
+
+  final String query;
+  final String normalized;
+  final DateTime searchedAt;
+  final int useCount;
+
+  factory SearchHistoryEntry.fromRow(Map<String, Object?> row) {
+    final query = (row['query'] as String?) ?? '';
+    final normalized = (row['normalized_query'] as String?) ?? '';
+    return SearchHistoryEntry(
+      query: query,
+      normalized: normalized.isEmpty ? normalizeSearchText(query) : normalized,
+      searchedAt: DateTime.fromMillisecondsSinceEpoch(
+        (row['searched_at'] as int?) ?? 0,
+      ),
+      useCount: (row['use_count'] as int?) ?? 1,
+    );
+  }
 }
 
 /// One row of the download queue.
@@ -357,7 +387,7 @@ class AppDatabase {
     final path = await getDatabasesPath();
     final opened = await openDatabase(
       p.join(path, 'synthetiq.db'),
-      version: 6,
+      version: 7,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -447,7 +477,9 @@ class AppDatabase {
       CREATE TABLE search_history (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         query TEXT NOT NULL,
+        normalized_query TEXT,
         searched_at INTEGER NOT NULL,
+        use_count INTEGER DEFAULT 1,
         cache_key TEXT
       )
     ''');
@@ -468,6 +500,43 @@ class AppDatabase {
           cache_key TEXT
         )
       ''');
+    }
+    if (oldVersion < 7) {
+      // Search history gains a normalized key and a use counter. Additive only:
+      // existing rows and their timestamps are kept.
+      await d.execute('''
+        CREATE TABLE IF NOT EXISTS search_history (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          query TEXT NOT NULL,
+          normalized_query TEXT,
+          searched_at INTEGER NOT NULL,
+          use_count INTEGER DEFAULT 1,
+          cache_key TEXT
+        )
+      ''');
+      for (final col in [
+        'ALTER TABLE search_history ADD COLUMN normalized_query TEXT',
+        'ALTER TABLE search_history ADD COLUMN use_count INTEGER DEFAULT 1',
+        'ALTER TABLE search_history ADD COLUMN cache_key TEXT',
+      ]) {
+        try {
+          await d.execute(col);
+        } on Object {
+          // Column may already exist; ignore.
+        }
+      }
+      try {
+        // Backfill a usable key for rows saved before this upgrade.
+        await d.execute(
+          "UPDATE search_history SET normalized_query = lower(trim(query)) "
+          'WHERE normalized_query IS NULL OR normalized_query = \'\'',
+        );
+        await d.execute(
+          'UPDATE search_history SET use_count = 1 WHERE use_count IS NULL',
+        );
+      } on Object {
+        // A partially upgraded table still works; matching falls back to query.
+      }
     }
     if (oldVersion < 5) {
       try {
@@ -749,15 +818,48 @@ class AppDatabase {
     };
   }
 
+  /// Records a query that was actually run. Re-running the same text bumps its
+  /// timestamp and counter instead of adding a duplicate row.
   Future<void> addSearchHistory(String query, {String? cacheKey}) async {
-    if (query.trim().isEmpty) return;
-    await (await db).insert('search_history', {
-      'query': query.trim(),
-      'searched_at': DateTime.now().millisecondsSinceEpoch,
-      'cache_key': cacheKey,
-    });
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return;
+    final normalized = normalizeSearchText(trimmed);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final d = await db;
+    final rows = await d.query(
+      'search_history',
+      where: 'normalized_query = ? OR lower(trim(query)) = ?',
+      whereArgs: [normalized, trimmed.toLowerCase()],
+      limit: 1,
+    );
+    try {
+      if (rows.isNotEmpty) {
+        final id = rows.first['id'];
+        await d.rawUpdate(
+          'UPDATE search_history SET query = ?, normalized_query = ?, '
+          'searched_at = ?, use_count = COALESCE(use_count, 1) + 1, '
+          'cache_key = COALESCE(?, cache_key) WHERE id = ?',
+          [trimmed, normalized, now, cacheKey, id],
+        );
+      } else {
+        await d.insert('search_history', {
+          'query': trimmed,
+          'normalized_query': normalized,
+          'searched_at': now,
+          'use_count': 1,
+          'cache_key': cacheKey,
+        });
+      }
+    } on Object {
+      // Older schema without the new columns: fall back to the old insert.
+      await d.insert('search_history', {
+        'query': trimmed,
+        'searched_at': now,
+        'cache_key': cacheKey,
+      });
+    }
     // Keep newest 50.
-    await (await db).rawDelete(
+    await d.rawDelete(
       'DELETE FROM search_history WHERE id NOT IN (SELECT id FROM search_history ORDER BY searched_at DESC LIMIT 50)',
     );
   }
@@ -771,6 +873,12 @@ class AppDatabase {
               key: r['cache_key'] as String?,
             ))
         .toList(growable: false);
+  }
+
+  /// History with the normalized key and use count the suggestions rank on.
+  Future<List<SearchHistoryEntry>> searchHistoryEntries() async {
+    final rows = await (await db).query('search_history', orderBy: 'searched_at DESC');
+    return rows.map(SearchHistoryEntry.fromRow).toList(growable: false);
   }
 
   Future<void> deleteSearchHistory(String query) async {

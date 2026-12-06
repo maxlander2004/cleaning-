@@ -517,8 +517,23 @@ class AppState extends ChangeNotifier {
   Future<List<({String query, DateTime time, String? key})>> searchHistory() =>
       db.searchHistory();
 
-  Future<void> addSearchHistory(String query, {String? cacheKey}) =>
-      db.addSearchHistory(query, cacheKey: cacheKey);
+  Future<List<SearchHistoryEntry>> searchHistoryEntries() =>
+      db.searchHistoryEntries();
+
+  /// Saving can be turned off in Settings; searching still works, it just
+  /// leaves no trace.
+  bool get saveSearchHistory => settings['search.history'] != '0';
+
+  /// Grouped result blocks per plugin (default) versus one merged grid.
+  bool get groupedSearchResults => settings['search.grouped'] != '0';
+
+  /// The new search screen, unless this device turned it off.
+  bool get searchV2 => kSearchV2 && settings['search.v2'] != '0';
+
+  Future<void> addSearchHistory(String query, {String? cacheKey}) {
+    if (!saveSearchHistory) return Future<void>.value();
+    return db.addSearchHistory(query, cacheKey: cacheKey);
+  }
 
   Future<void> deleteSearchHistory(String query) => db.deleteSearchHistory(query);
 

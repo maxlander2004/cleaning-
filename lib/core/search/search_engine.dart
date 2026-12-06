@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
@@ -8,6 +7,12 @@ import '../db/app_database.dart';
 import '../models.dart';
 import '../plugin/module_plugin.dart';
 import '../plugin/plugin.dart';
+
+/// A plugin search is given this long before one retry is attempted.
+const Duration kSearchTimeout = Duration(seconds: 10);
+
+/// How many plugins are queried at the same time.
+const int kSearchParallelism = 4;
 
 /// One page of results from a single plugin.
 class PluginSearchPage {
@@ -71,7 +76,7 @@ class SearchEngine {
     if (searchId != null && searchId > _searchCounter) _searchCounter = searchId;
     _activeSearchId = id;
 
-    if (query.trim().length < 2) {
+    if (query.trim().isEmpty) {
       return id;
     }
 
@@ -121,7 +126,11 @@ class SearchEngine {
     }
 
     final workers = <Future<void>>[];
-    final parallel = queue.length < 3 ? queue.length : 3;
+    // Four at a time: the app keeps at most four WebView runtimes alive, so a
+    // higher number would only queue on their creation anyway.
+    final parallel = queue.length < kSearchParallelism
+        ? queue.length
+        : kSearchParallelism;
     for (var i = 0; i < parallel; i++) {
       workers.add(worker());
     }
@@ -141,9 +150,7 @@ class SearchEngine {
     final token = SearchCancelToken();
     _pluginTokens[plugin.id] = token;
     try {
-      final items = await plugin
-          .search(query, page: page)
-          .timeout(const Duration(seconds: 25));
+      final items = await _searchWithRetry(searchId, plugin, query, page);
       if (searchId != _activeSearchId) return;
       if (token.isCancelled) return;
       onPage(
@@ -162,6 +169,27 @@ class SearchEngine {
       onError(plugin.id, e);
     } finally {
       _pluginTokens.remove(plugin.id);
+    }
+  }
+
+  /// One automatic retry after a per-plugin timeout, so a single slow host
+  /// cannot hold a plugin's block open for half a minute.
+  Future<List<MediaItem>> _searchWithRetry(
+    int searchId,
+    Plugin plugin,
+    String query,
+    int page,
+  ) async {
+    try {
+      return await plugin
+          .search(query, page: page)
+          .timeout(kSearchTimeout);
+    } on Object {
+      // Never spend a second attempt on a search the user has moved past.
+      if (searchId != _activeSearchId) rethrow;
+      return await plugin
+          .search(query, page: page)
+          .timeout(kSearchTimeout);
     }
   }
 

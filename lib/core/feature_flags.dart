@@ -6,5 +6,9 @@ const bool kNewDownloadsScreen = true;
 /// per row). Default ON; Settings → Downloads can flip it back per device so
 /// the previous screen stays reachable without a rebuild.
 const bool kDownloadsV2 = true;
+
+/// The rebuilt search screen (suggestions, history, grouped results). Default
+/// ON; Settings → Search can flip it back to the previous screen per device.
+const bool kSearchV2 = true;
 const bool kContinueWatchingRow = true;
 const bool kNewPlayerScreen = true;
