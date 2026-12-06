@@ -133,7 +133,9 @@ HlsVariant? pickHlsVariant(String master, String quality) {
     variants.sort((a, b) => b.bandwidth.compareTo(a.bandwidth));
     return variants.first;
   }
-  final target = int.tryParse(q.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+  // Use the leading number so a label like "720p · 320 requested" still maps
+  // to a real rendition height.
+  final target = int.tryParse(RegExp(r'\d+').firstMatch(q)?.group(0) ?? '') ?? 0;
   if (target <= 0) {
     variants.sort((a, b) => b.bandwidth.compareTo(a.bandwidth));
     return variants.first;
