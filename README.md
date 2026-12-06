@@ -98,6 +98,12 @@ flutter build apk --release
 `.github/workflows/android-release.yml` does exactly that on every push to
 `main`, uploads the APKs, and attaches them to a GitHub release on a `v*` tag.
 
+## Releasing
+
+APKs are distributed **only** as GitHub Release assets built by CI. They are
+never committed to git (see `.gitignore`). See [docs/RELEASING.md](docs/RELEASING.md)
+for the full process and `scripts/release.sh` for automation.
+
 ## Layout
 
 ```
