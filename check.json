@@ -1,9 +1,6 @@
 {
-  "version": "0.1.55",
-  "build": 10207,
-  "apkUrl": "https://github.com/maxlander2004/vesper-player/releases/download/v0.1.55/app-release.apk",
-  "changelog": [
-    "Downloads follow player pages instead of failing with an HTML error.",
-    "Stale signed links are refreshed through the plugin before giving up."
-  ]
+  "version": "0.1.56",
+  "build": 10209,
+  "apkUrl": "https://github.com/maxlander2004/vesper-player/releases/download/v0.1.56/app-release.apk",
+  "changelog": []
 }
