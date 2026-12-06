@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:provider/provider.dart';
+import 'package:screen_brightness/screen_brightness.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
@@ -14,8 +15,48 @@ import '../core/db/app_database.dart';
 import '../core/feature_flags.dart';
 import '../core/models.dart';
 import '../core/downloads/size_probe.dart';
+import 'downloads_screen.dart';
 import 'player_controls.dart';
 import 'widgets.dart';
+
+/// Friendly translator for raw mpv/network errors.
+String shortPlaybackError(String raw) {
+  final lower = raw.toLowerCase();
+  if (raw.contains('0xffffff92') || lower.contains('ffffff92') ||
+      lower.contains('-110') || lower.contains('etimedout') ||
+      lower.contains('timed out') || lower.contains('timeout')) {
+    return 'The server didn\'t respond in time. Check your connection or try another source.';
+  }
+  if (lower.contains('econnrefused') || lower.contains('connection refused') ||
+      lower.contains('unreachable') || lower.contains('no route to host') ||
+      lower.contains('network is unreachable')) {
+    return 'Can\'t reach this server.';
+  }
+  if (lower.contains('ssl') || lower.contains('certificate') ||
+      lower.contains('cert') || lower.contains('handshake')) {
+    return 'Secure connection failed.';
+  }
+  if (lower.contains('403')) {
+    return 'The server refused this stream (403).';
+  }
+  if (lower.contains('401')) {
+    return 'The server requires authentication (401).';
+  }
+  if (lower.contains('404') || lower.contains('410')) {
+    return 'This stream link expired. Try another source.';
+  }
+  if (lower.contains('connection reset') || lower.contains('input/output error') ||
+      lower.contains('tcp:')) {
+    return 'The connection was interrupted. Try again.';
+  }
+  if (raw.trim().isEmpty) {
+    return 'Playback failed. Tap View details for the full error.';
+  }
+  final firstLine = raw.split('\n').first.trim();
+  return firstLine.length > 120
+      ? '${firstLine.substring(0, 120)}…'
+      : firstLine;
+}
 
 class PlayerScreen extends StatefulWidget {
   const PlayerScreen({
@@ -26,6 +67,8 @@ class PlayerScreen extends StatefulWidget {
     this.episode,
     this.episodes,
     this.episodeIndex,
+    this.sources,
+    this.sourceIndex,
   });
 
   final InstalledModule module;
@@ -34,6 +77,8 @@ class PlayerScreen extends StatefulWidget {
   final Episode? episode;
   final List<Episode>? episodes;
   final int? episodeIndex;
+  final List<StreamSource>? sources;
+  final int? sourceIndex;
 
   @override
   State<PlayerScreen> createState() => _PlayerScreenState();
@@ -44,18 +89,27 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   late final VideoController _controller;
   late final AppState _state;
   Timer? _saveTimer;
+  final List<StreamSubscription<dynamic>> _subs = <StreamSubscription<dynamic>>[];
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
   String? _error;
   String? _errorDetails;
+  bool _buffering = false;
+  String? _statusText;
+  int _retryAttempt = 0;
+  bool _handlingError = false;
   bool _allowAutoRotate = false;
   final List<SubtitleTrack> _subtitleTracks = <SubtitleTrack>[];
   int _selectedSubtitle = -1;
   final List<AudioTrack> _audioTracks = <AudioTrack>[];
   int _selectedAudio = 0;
+  int _skipIntroSeconds = 85;
 
   late MediaItem _currentItem;
   late StreamSource _source;
+  List<StreamSource> _sources = const <StreamSource>[];
+  int _sourceIndex = 0;
+  final Set<String> _failedSourceKeys = <String>{};
   Episode? _currentEpisode;
   late int _currentEpisodeIndex;
   late List<Episode> _episodes;
@@ -85,32 +139,42 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       ),
     );
     _controller = VideoController(_player);
+    if (_state.playerResilience) {
+      unawaited(_applyMpvOptions());
+    }
     _currentItem = widget.item;
     _source = widget.source;
+    _sources = widget.sources ?? <StreamSource>[_source];
+    if (_sources.isEmpty) _sources = <StreamSource>[_source];
+    _sourceIndex = widget.sourceIndex ?? _sources.indexWhere((s) => s.url == _source.url);
+    if (_sourceIndex < 0) _sourceIndex = 0;
     _currentEpisode = widget.episode;
     _episodes = widget.episodes ?? const <Episode>[];
     _currentEpisodeIndex = widget.episodeIndex ?? 0;
-    _player.stream.position.listen((v) {
+    _subs.add(_player.stream.position.listen((v) {
       _position = v;
-    });
-    _player.stream.duration.listen((v) {
-      _duration = v;
-    });
-    _player.stream.error.listen((m) {
+      if (mounted) setState(() {});
+    }));
+    _subs.add(_player.stream.buffering.listen((v) {
       if (!mounted) return;
-      setState(() {
-        _error = _shortPlaybackError(m);
-        _errorDetails = '${_source.url}\n\n$m';
-      });
-    });
-    _player.stream.completed.listen((completed) {
+      setState(() => _buffering = v);
+    }));
+    _subs.add(_player.stream.duration.listen((v) {
+      _duration = v;
+      if (mounted) setState(() {});
+    }));
+    _subs.add(_player.stream.error.listen((m) {
+      if (!mounted) return;
+      unawaited(_handlePlaybackError(m));
+    }));
+    _subs.add(_player.stream.completed.listen((completed) {
       if (completed && mounted && _autoplayNext && _episodes.isNotEmpty) {
         final next = _currentEpisodeIndex + 1;
         if (next < _episodes.length) {
           unawaited(_switchEpisode(next));
         }
       }
-    });
+    }));
     _saveTimer = Timer.periodic(
       const Duration(seconds: 5),
       (_) => _saveProgress(),
@@ -127,6 +191,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       if (!mounted) return;
       setState(() => _allowAutoRotate = prefs.getBool('player_auto_rotate') ?? false);
       setState(() => _autoplayNext = prefs.getBool('player_autoplay_next') ?? true);
+      setState(() => _skipIntroSeconds = prefs.getInt('player_skip_intro_seconds') ?? 85);
       await _applyOrientation();
     } catch (_) {}
   }
@@ -143,10 +208,141 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   }
 
+  Future<void> _applyMpvOptions() async {
+    final opts = <String, String>{
+      'network-timeout': '30',
+      'stream-lavf-o':
+          'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=4xx,5xx,reconnect_delay_max=5,reconnect_max_retries=5',
+      'cache': 'yes',
+      'demuxer-max-bytes': '${64 * 1024 * 1024}',
+      'demuxer-readahead-secs': '30',
+    };
+    for (final entry in opts.entries) {
+      try {
+        await (_player.platform as dynamic)?.setProperty(entry.key, entry.value);
+      } catch (e) {
+        // ignore: avoid_print
+        print('mpv option ${entry.key} not accepted: $e');
+      }
+    }
+  }
+
+  Future<void> _handlePlaybackError(String message) async {
+    if (!mounted) return;
+    if (!_state.playerResilience) {
+      setState(() {
+        _error = shortPlaybackError(message);
+        _errorDetails = _detailsText(message);
+      });
+      return;
+    }
+    if (_handlingError) return;
+    _handlingError = true;
+    try {
+      final networkLike = _isNetworkError(message);
+      // Retry same source up to 2 times.
+      if (networkLike && _retryAttempt < 2) {
+        _retryAttempt++;
+        final backoff = _retryAttempt == 1 ? 2 : 5;
+        setState(() => _statusText = 'Reconnecting... ($_retryAttempt/2)');
+        await Future<void>.delayed(Duration(seconds: backoff));
+        if (!mounted) return;
+        final resume = _position.inMilliseconds > 5000 ? _position.inMilliseconds : null;
+        final headers = playbackHeaders(_source.headers, _source.url);
+        await _player.open(
+          Media(
+            _source.url,
+            httpHeaders: headers,
+            start: resume != null ? Duration(milliseconds: resume) : null,
+          ),
+          play: true,
+        );
+        setState(() => _statusText = null);
+        _handlingError = false;
+        return;
+      }
+      // Fall to next source.
+      _failedSourceKeys.add(_sourceKey(_source));
+      final nextIndex = _nextSourceIndex();
+      if (nextIndex != null) {
+        // Re-resolve once before giving up? We'll try re-resolve if no next.
+        setState(() => _statusText = 'Switching to ${_sources[nextIndex].serverName ?? _sources[nextIndex].quality}...');
+        await _switchToSource(nextIndex);
+        setState(() => _statusText = null);
+        _handlingError = false;
+        return;
+      }
+      // Re-resolve sources once.
+      await _refreshSource();
+      // If new sources appeared, retry first unfailed.
+      final ri = _nextSourceIndex();
+      if (ri != null) {
+        setState(() => _statusText = 'Switching to ${_sources[ri].serverName ?? _sources[ri].quality}...');
+        await _switchToSource(ri);
+        setState(() => _statusText = null);
+        _handlingError = false;
+        return;
+      }
+      // All failed.
+      _state.markPlaybackHostFailed(_source.url);
+      setState(() {
+        _error = shortPlaybackError(message);
+        _errorDetails = _detailsText(message);
+        _statusText = null;
+      });
+    } on Object catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = shortPlaybackError(e.toString());
+          _errorDetails = _detailsText(e.toString());
+        });
+      }
+    } finally {
+      _handlingError = false;
+    }
+  }
+
+  bool _isNetworkError(String m) {
+    final l = m.toLowerCase();
+    return l.contains('-110') || l.contains('timed out') || l.contains('timeout') ||
+        l.contains('connection reset') || l.contains('input/output error') ||
+        l.contains('tcp:') || l.contains('server returned 5') ||
+        l.contains('0xffffff92');
+  }
+
+  String _sourceKey(StreamSource s) => '${s.serverName ?? ''}|${s.url}';
+
+  int? _nextSourceIndex() {
+    for (var i = 0; i < _sources.length; i++) {
+      if (i == _sourceIndex) continue;
+      if (_failedSourceKeys.contains(_sourceKey(_sources[i]))) continue;
+      return i;
+    }
+    return null;
+  }
+
+  Future<void> _switchToSource(int index) async {
+    _sourceIndex = index;
+    _source = _sources[index];
+    _retryAttempt = 0;
+    final resume = _position.inMilliseconds > 5000 ? _position.inMilliseconds : null;
+    final headers = playbackHeaders(_source.headers, _source.url);
+    await _player.open(
+      Media(
+        _source.url,
+        httpHeaders: headers,
+        start: resume != null ? Duration(milliseconds: resume) : null,
+      ),
+      play: true,
+    );
+  }
+
   Future<void> _open() async {
     try {
       final resume = await _state.resumeFor(widget.module.moduleId, _itemId);
-      final headers = mergedDownloadHeaders(_source.headers, _source.url);
+      final headers = _state.playerResilience
+          ? playbackHeaders(_source.headers, _source.url)
+          : mergedDownloadHeaders(_source.headers, _source.url);
       await _player.open(
         Media(
           _source.url,
@@ -167,7 +363,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       if (!mounted) return;
       setState(() {
         _error = _shortPlaybackError(error.toString());
-        _errorDetails = '${_source.url}\n\n${error.toString()}';
+        _errorDetails = _detailsText(error.toString());
       });
     }
   }
@@ -254,30 +450,86 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     }
   }
 
-  String _shortPlaybackError(String raw) {
-    final lower = raw.toLowerCase();
-    if (lower.contains('403')) {
-      return 'The server refused this stream (403).';
+  String _shortPlaybackError(String raw) => shortPlaybackError(raw);
+
+  Future<void> _showSourcePicker() async {
+    if (!mounted) return;
+    final remaining = <int>[];
+    for (var i = 0; i < _sources.length; i++) {
+      remaining.add(i);
     }
-    if (lower.contains('401')) {
-      return 'The server requires authentication (401).';
-    }
-    if (lower.contains('404') || lower.contains('410')) {
-      return 'This stream link expired. Try another source.';
-    }
-    if (lower.contains('timeout')) {
-      return 'The stream timed out. Try again.';
-    }
-    if (raw.trim().isEmpty) {
-      return 'Playback failed. Tap View details for the full error.';
-    }
-    final firstLine = raw.split('\n').first.trim();
-    return firstLine.length > 120
-        ? '${firstLine.substring(0, 120)}…'
-        : firstLine;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) {
+        return SafeArea(
+          child: ListView.builder(
+            shrinkWrap: true,
+            itemCount: remaining.length,
+            itemBuilder: (ctx, idx) {
+              final i = remaining[idx];
+              final s = _sources[i];
+              final failed = _failedSourceKeys.contains(_sourceKey(s));
+              return ListTile(
+                leading: Icon(
+                  failed ? Icons.error_outline : Icons.play_circle_outline,
+                  color: failed ? Colors.redAccent : null,
+                ),
+                title: Text('${s.serverName ?? s.quality}  ·  ${s.quality}'),
+                subtitle: Text(s.isHls ? 'HLS stream' : 'Direct file'),
+                trailing: failed ? const Text('failed', style: TextStyle(color: Colors.redAccent)) : null,
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  unawaited(_switchToSource(i));
+                  setState(() {
+                    _error = null;
+                    _errorDetails = null;
+                  });
+                },
+              );
+            },
+          ),
+        );
+      },
+    );
+  }
+
+  String _detailsText(String message) {
+    final masked = _source.headers.map((k, v) {
+      final low = k.toLowerCase();
+      final val = (low.contains('key') || low.contains('token') || low.contains('auth') || low.contains('cookie'))
+          ? '***'
+          : v;
+      return MapEntry(k, val);
+    });
+    return '${_source.url}\n\nHeaders: ${masked.entries.map((e) => '${e.key}: ${e.value}').join(', ')}\n\n$message';
   }
 
   Future<void> _download() async {
+    final key = _itemId.contains(':')
+        ? '${widget.module.moduleId}:$_itemId'
+        : '${widget.module.moduleId}:$_itemId';
+    final existing = _state.downloadList.where((e) => e.key == key).toList();
+    if (existing.isNotEmpty) {
+      final e = existing.first;
+      if (!mounted) return;
+      final msg = e.status == 'done' ? 'Already downloaded' : 'Already in your downloads';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(msg),
+          action: SnackBarAction(
+            label: 'View',
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const DownloadsScreen()),
+              );
+            },
+          ),
+        ),
+      );
+      return;
+    }
     if (!await _state.ensureDownloadLocation(context)) return;
     if (!mounted) return;
     try {
@@ -300,7 +552,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   }
 
   void _skipIntro() {
-    final pos = _position + const Duration(seconds: 85);
+    final pos = _position + Duration(seconds: _skipIntroSeconds);
     unawaited(_player.seek(pos));
   }
 
@@ -328,10 +580,17 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _saveTimer?.cancel();
+    for (final s in _subs) {
+      unawaited(s.cancel());
+    }
+    _subs.clear();
     unawaited(_saveProgress());
     _player.dispose();
     unawaited(WakelockPlus.disable());
     unawaited(_restoreSystemUi());
+    try {
+      unawaited(ScreenBrightness().resetApplicationScreenBrightness());
+    } catch (_) {}
     super.dispose();
   }
 
@@ -419,13 +678,14 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                                     _error = null;
                                     _errorDetails = null;
                                   });
+                                  _retryAttempt = 0;
                                   unawaited(_refreshSource());
                                   unawaited(_open());
                                 },
                                 child: const Text('Retry'),
                               ),
                               TextButton(
-                                onPressed: () => Navigator.of(context).maybePop(),
+                                onPressed: _showSourcePicker,
                                 child: const Text('Try another source'),
                               ),
                               TextButton(
@@ -482,6 +742,34 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                         ],
                       ),
                     ),
+                  ),
+                ),
+              ),
+            if (_statusText != null)
+              Positioned(
+                top: 24,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    color: Colors.black54,
+                    child: Text(
+                      _statusText!,
+                      style: const TextStyle(color: Colors.white),
+                    ),
+                  ),
+                ),
+              ),
+            if (_buffering && _error == null)
+              const Positioned(
+                bottom: 80,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: Text(
+                    'Buffering...',
+                    style: TextStyle(color: Colors.white70),
                   ),
                 ),
               ),

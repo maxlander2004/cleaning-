@@ -18,5 +18,9 @@ const bool kSingleFileDownloads = true;
 
 /// Multi-select on the Downloads screen. Default ON.
 const bool kDownloadsMultiSelect = true;
+const bool kPlayerResilience = true;
+const bool kUpdateProgressUI = true;
+const bool kPlayerControlsV2 = true;
+const bool kDownloadBadges = true;
 const bool kContinueWatchingRow = true;
 const bool kNewPlayerScreen = true;

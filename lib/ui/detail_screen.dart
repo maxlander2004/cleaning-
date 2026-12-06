@@ -8,6 +8,7 @@ import '../core/db/app_database.dart';
 import '../core/models.dart';
 import '../core/module/module_runtime.dart';
 import '../core/downloads/size_probe.dart';
+import 'downloads_screen.dart';
 import 'player_screen.dart';
 import '../core/format.dart';
 import 'widgets.dart';
@@ -66,7 +67,14 @@ class _DetailScreenState extends State<DetailScreen> {
     setState(() => _busy = true);
     try {
       final runtime = await state.runtimeFor(widget.module);
-      final sources = await runtime.sources(widget.item, episode: episode);
+      final rawSources = await runtime.sources(widget.item, episode: episode);
+      final sources = List<StreamSource>.from(rawSources)
+        ..sort((a, b) {
+          final aFailed = state.failedPlaybackHosts.contains(Uri.tryParse(a.url)?.host);
+          final bFailed = state.failedPlaybackHosts.contains(Uri.tryParse(b.url)?.host);
+          if (aFailed != bFailed) return aFailed ? 1 : -1;
+          return 0;
+        });
       if (!mounted) return;
       setState(() => _busy = false);
       if (sources.isEmpty) {
@@ -85,6 +93,8 @@ class _DetailScreenState extends State<DetailScreen> {
             item: widget.item,
             episode: episode,
             source: chosen,
+            sources: sources,
+            sourceIndex: sources.indexOf(chosen),
             episodes: _detail?.episodes,
             episodeIndex: epIndex,
           ),
@@ -181,6 +191,32 @@ class _DetailScreenState extends State<DetailScreen> {
 
   Future<void> _downloadEpisode(Episode episode) async {
     final state = context.read<AppState>();
+    final key = '${widget.module.moduleId}:${widget.item.id}:${episode.id}';
+    DownloadEntry? existing;
+    for (final e in state.downloadList) {
+      if (e.key == key) {
+        existing = e;
+        break;
+      }
+    }
+    if (existing != null && (existing.status == 'queued' || existing.status == 'running' || existing.status == 'paused' || existing.status == 'done')) {
+      if (!mounted) return;
+      final msg = existing.status == 'done' ? 'Already downloaded' : 'Already in your downloads';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(msg),
+          action: SnackBarAction(
+            label: 'View',
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const DownloadsScreen()),
+              );
+            },
+          ),
+        ),
+      );
+      return;
+    }
     if (!await state.ensureDownloadLocation(context) || !mounted) return;
     setState(() => _busy = true);
     try {
@@ -327,11 +363,23 @@ class _DetailScreenState extends State<DetailScreen> {
     setState(() => _busy = true);
     var queued = 0;
     var skipped = 0;
+    var already = 0;
     try {
       final runtime = await state.runtimeFor(widget.module);
       for (final index in indices) {
         if (index < 0 || index >= detail.episodes.length) continue;
         final episode = detail.episodes[index];
+        final key = '${widget.module.moduleId}:${widget.item.id}:${episode.id}';
+        final exists = state.downloadList.any((e) =>
+            e.key == key &&
+            (e.status == 'queued' ||
+                e.status == 'running' ||
+                e.status == 'paused' ||
+                e.status == 'done'));
+        if (exists) {
+          already++;
+          continue;
+        }
         final sources = await runtime.sources(widget.item, episode: episode);
         if (sources.isEmpty) {
           skipped++;
@@ -358,10 +406,11 @@ class _DetailScreenState extends State<DetailScreen> {
       final label = quality == 'auto' ? 'best available' : '${quality}p';
       showSnack(
         context,
-        queued == 0
-            ? 'No episode had a downloadable source.'
+        queued == 0 && already > 0
+            ? '$already already downloaded.'
             : 'Queued $queued episodes at $label.'
-                '${skipped > 0 ? ' $skipped had no source.' : ''}',
+                '${skipped > 0 ? ' $skipped had no source.' : ''}'
+                '${already > 0 ? ' $already already downloaded.' : ''}',
       );
     } on Object catch (error) {
       if (!mounted) return;

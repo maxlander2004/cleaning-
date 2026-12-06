@@ -59,6 +59,7 @@ dependencies:
   # access"; this asks for that one switch and explains it.
   permission_handler: 12.0.1
   screen_brightness: ^2.1.12
+  volume_controller: ^3.7.1
   pip: ^0.0.4
 
 dev_dependencies:

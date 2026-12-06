@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 
 import 'app.dart';
 import 'core/app_state.dart';
+import 'core/update/update_controller.dart';
 import 'core/crash_log.dart';
 import 'core/plugin/plugin_manager.dart';
 
@@ -28,6 +29,7 @@ Future<void> main() async {
 
   final state = AppState();
   final plugins = PluginManager(state: state);
+  final updateController = UpdateController(checkUrl: state.updateUrl);
   var version = '0.1.0';
   try {
     final info = await PackageInfo.fromPlatform();
@@ -45,6 +47,7 @@ Future<void> main() async {
         providers: [
           ChangeNotifierProvider.value(value: state),
           ChangeNotifierProvider.value(value: plugins),
+          ChangeNotifierProvider.value(value: updateController),
         ],
         child: const VesperApp(),
       ),

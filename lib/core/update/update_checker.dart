@@ -49,6 +49,7 @@ class UpdateInfo {
     required this.apkUrl,
     this.sha256,
     this.changelog = const [],
+    this.sizeBytes,
   });
 
   final String version;
@@ -56,6 +57,7 @@ class UpdateInfo {
   final String apkUrl;
   final String? sha256;
   final List<String> changelog;
+  final int? sizeBytes;
 }
 
 /// Checks a URL for a newer build. Supports two shapes:
@@ -139,6 +141,8 @@ class UpdateChecker {
       }
 
       final changelog = decoded['changelog'];
+      final sizeBytes = (decoded['sizeBytes'] as num?)?.toInt() ??
+          (decoded['size'] as num?)?.toInt();
       return UpdateAvailable(UpdateInfo(
         version: version.isEmpty ? localVersion : version,
         build: build == 0 ? localBuild + 1 : build,
@@ -147,6 +151,7 @@ class UpdateChecker {
         changelog: changelog is List
             ? changelog.map((e) => e.toString()).toList(growable: false)
             : const <String>[],
+        sizeBytes: sizeBytes,
       ));
     } catch (error) {
       return UpdateCheckFailed(error);
@@ -226,6 +231,7 @@ class UpdateChecker {
     final assets = decoded['assets'] as List;
     String? apkUrl;
     String? apkName;
+    int? apkSize;
     for (final a in assets) {
       if (a is! Map) continue;
       final name = a['name']?.toString() ?? '';
@@ -238,6 +244,7 @@ class UpdateChecker {
               !name.contains('v8a'))) {
         apkUrl = a['browser_download_url']?.toString();
         apkName = name;
+        apkSize = (a['size'] as num?)?.toInt();
         break;
       }
     }
@@ -247,6 +254,7 @@ class UpdateChecker {
         if (a is Map && (a['name']?.toString() ?? '').toLowerCase().endsWith('.apk')) {
           apkUrl = a['browser_download_url']?.toString();
           apkName = a['name']?.toString();
+          apkSize = (a['size'] as num?)?.toInt();
           break;
         }
       }
@@ -291,6 +299,7 @@ class UpdateChecker {
       apkUrl: apkUrl,
       sha256: sha,
       changelog: changelog,
+      sizeBytes: apkSize,
     ));
   }
 

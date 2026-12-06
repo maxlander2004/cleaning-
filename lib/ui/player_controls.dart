@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:screen_brightness/screen_brightness.dart';
+import 'package:volume_controller/volume_controller.dart';
 
 import '../core/models.dart';
 
@@ -94,10 +95,20 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
   String? _doubleTapLabel;
   bool _scrubbing = false;
   Duration _scrubPosition = Duration.zero;
+  Duration _dragBasePosition = Duration.zero;
   double _volume = 1.0;
   double _brightness = 0.5;
-  bool _showSideBar = false;
-  Timer? _sideBarTimer;
+  double _dragBaseValue = 0.0;
+  bool _volumeBoost = false;
+  bool _verticalDragging = false;
+  bool _indicatorVisible = false;
+  Timer? _indicatorTimer;
+  int _axis = 0; // 0 none, 1 horizontal, 2 vertical
+  bool _axisLocked = false;
+  Offset _dragStart = Offset.zero;
+  double _totalDx = 0;
+  double _totalDy = 0;
+  bool _dragSideLeft = true; // true=brightness(left), false=volume(right)
   bool _sheetOpen = false;
 
   @override
@@ -105,14 +116,25 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
     super.initState();
     _locked = widget.locked;
     _startHideTimer();
-    widget.player.stream.completed.listen((completed) {
-      if (completed && mounted && widget.episodes.isNotEmpty) {
-        final next = widget.episodeIndex + 1;
-        if (next < widget.episodes.length) {
-          widget.onEpisodeChange(next);
-        }
+    _initLevels();
+  }
+
+  Future<void> _initLevels() async {
+    try {
+      _brightness = await ScreenBrightness().application;
+    } catch (_) {
+      try {
+        _brightness = await ScreenBrightness().system;
+      } catch (_) {
+        _brightness = 0.5;
       }
-    });
+    }
+    try {
+      _volume = await VolumeController.instance.getVolume();
+    } catch (_) {
+      _volume = widget.player.state.volume / 100.0;
+    }
+    if (mounted) setState(() {});
   }
 
   void _startHideTimer() {
@@ -140,8 +162,7 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
     _hideTimer?.cancel();
     _holdTimer?.cancel();
     _doubleTapTimer?.cancel();
-    _sideBarTimer?.cancel();
-    super.dispose();
+      super.dispose();
   }
 
   void _onTapDown(TapDownDetails d) {
@@ -220,45 +241,123 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
     }
   }
 
-  void _onVerticalDrag(DragUpdateDetails d, bool left) {
+  void _onPanStart(DragStartDetails d, Size size) {
     if (_locked) return;
-    if (left) {
-      _brightness = (_brightness - d.delta.dy / 300.0).clamp(0.0, 1.0);
-      try {
-        ScreenBrightness().setApplicationScreenBrightness(_brightness);
-      } catch (_) {}
+    if (d.localPosition.dy < 56 || d.localPosition.dy > size.height - 72) {
+      _axis = -1; // ignore zone
+      return;
+    }
+    _axis = 0;
+    _axisLocked = false;
+    _totalDx = 0;
+    _totalDy = 0;
+    _dragStart = d.localPosition;
+    _dragSideLeft = d.localPosition.dx < size.width / 2;
+    _dragBasePosition = widget.player.state.position;
+    _dragBaseValue = _dragSideLeft ? _brightness : _volume;
+    // read real current value
+    if (_dragSideLeft) {
+      unawaited(ScreenBrightness().application.then((v) {
+        if (mounted) {
+          _brightness = v;
+          _dragBaseValue = v;
+        }
+      }).catchError((_) {}));
     } else {
-      _volume = (_volume - d.delta.dy / 300.0).clamp(0.0, 2.0);
-      widget.player.setVolume(_volume * 100.0);
+      unawaited(VolumeController.instance.getVolume().then((v) {
+        if (mounted) {
+          _volume = v;
+          _dragBaseValue = v;
+        }
+      }).catchError((_) {}));
     }
-    setState(() => _showSideBar = true);
-    _sideBarTimer?.cancel();
-    _sideBarTimer = Timer(PlayerGestureConfig.sideBarFade, () {
-      if (mounted) setState(() => _showSideBar = false);
-    });
   }
 
-  void _onHorizontalDragStart(DragStartDetails d) {
-    if (_locked) return;
-    _scrubbing = true;
-    _scrubPosition = widget.player.state.position;
-  }
-
-  void _onHorizontalDragUpdate(DragUpdateDetails d, Size size) {
-    if (_locked || !_scrubbing) return;
-    final deltaSeconds = (d.delta.dx / size.width) * 60;
-    final newPos = _scrubPosition + Duration(seconds: deltaSeconds.round());
-    setState(() => _scrubPosition = newPos);
-  }
-
-  void _onHorizontalDragEnd(DragEndDetails d) {
-    if (_locked) return;
-    final diff = (_scrubPosition - widget.player.state.position).inSeconds.abs();
-    if (diff >= 7) {
-      widget.player.seek(_scrubPosition);
+  void _onPanUpdate(DragUpdateDetails d, Size size) {
+    if (_locked || _axis == -1) return;
+    _totalDx += d.delta.dx;
+    _totalDy += d.delta.dy;
+    if (!_axisLocked) {
+      if (_totalDx.abs() > 12 || _totalDy.abs() > 12) {
+        _axisLocked = true;
+        _axis = _totalDx.abs() > _totalDy.abs() ? 1 : 2;
+      } else {
+        return;
+      }
     }
-    setState(() => _scrubbing = false);
-    _startHideTimer();
+    if (_axis == 1) {
+      // horizontal seek
+      if (!_scrubbing) {
+        _scrubbing = true;
+        _scrubPosition = _dragBasePosition;
+      }
+      final deltaSeconds = (_totalDx / size.width * 120).round();
+      setState(() => _scrubPosition = _dragBasePosition + Duration(seconds: deltaSeconds));
+    } else {
+      if (!_verticalDragging) {
+        _verticalDragging = true;
+        _indicatorVisible = true;
+        _indicatorTimer?.cancel();
+      }
+      if (_totalDy.abs() < 8) return;
+      final change = -_totalDy / size.height;
+      if (_dragSideLeft) {
+        final newVal = (_dragBaseValue + change).clamp(0.0, 1.0);
+        if ((newVal - _brightness).abs() > 0.001) {
+          _brightness = newVal;
+          unawaited(ScreenBrightness().setApplicationScreenBrightness(_brightness).catchError((_) {}));
+          if (_brightness <= 0.001 || _brightness >= 0.999) {
+            HapticFeedback.lightImpact();
+          }
+        }
+      } else {
+        var newVol = _dragBaseValue + change;
+        if (newVol <= 1.0) {
+          _volume = newVol.clamp(0.0, 1.0);
+          _volumeBoost = false;
+          unawaited(VolumeController.instance.setVolume(_volume).catchError((_) {}));
+          widget.player.setVolume(100.0);
+          if (_volume <= 0.001 || _volume >= 0.999) {
+            HapticFeedback.lightImpact();
+          }
+        } else {
+          // boost
+          VolumeController.instance.setVolume(1.0);
+          final boost = ((newVol - 1.0) * 50).clamp(0.0, 50.0);
+          final total = (100.0 + boost).clamp(100.0, 150.0);
+          _volume = total / 100.0;
+          _volumeBoost = total > 100.0;
+          widget.player.setVolume(total);
+          if (total >= 149.9) HapticFeedback.lightImpact();
+        }
+      }
+      setState(() {});
+    }
+  }
+
+  void _onPanEnd(DragEndDetails d) {
+    if (_locked || _axis == -1) {
+      _axis = 0;
+      return;
+    }
+    if (_axis == 1) {
+      final diff = (_scrubPosition - widget.player.state.position).inSeconds.abs();
+      if (diff >= 1) {
+        widget.player.seek(_scrubPosition);
+      }
+      setState(() => _scrubbing = false);
+      _startHideTimer();
+    } else if (_axis == 2) {
+      _indicatorTimer?.cancel();
+      _indicatorTimer = Timer(const Duration(milliseconds: 800), () {
+        if (mounted) setState(() => _indicatorVisible = false);
+      });
+    }
+    _verticalDragging = false;
+    _axis = 0;
+    _axisLocked = false;
+    _totalDx = 0;
+    _totalDy = 0;
   }
 
   Future<void> _openSpeedSheet() async {
@@ -316,13 +415,9 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
       onLongPressStart: _onLongPressStart,
       onLongPressMoveUpdate: _onLongPressMove,
       onLongPressEnd: _onLongPressEnd,
-      onVerticalDragUpdate: (d) {
-        final left = d.localPosition.dx < size.width / 2;
-        _onVerticalDrag(d, left);
-      },
-      onHorizontalDragStart: _onHorizontalDragStart,
-      onHorizontalDragUpdate: (d) => _onHorizontalDragUpdate(d, size),
-      onHorizontalDragEnd: _onHorizontalDragEnd,
+      onPanStart: (d) => _onPanStart(d, size),
+      onPanUpdate: (d) => _onPanUpdate(d, size),
+      onPanEnd: _onPanEnd,
       child: Stack(
         children: [
           // video rendered by Video widget behind; this overlay on top
@@ -340,11 +435,33 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
                 ),
               ),
             ),
-          if (_showSideBar)
+          if (_indicatorVisible && _dragSideLeft)
             Positioned(
               left: 24,
-              top: size.height * 0.3,
-              child: _sideBar(_volume, _brightness),
+              top: (size.height - 140) / 2,
+              child: AnimatedOpacity(
+                opacity: _verticalDragging ? 1.0 : 0.0,
+                duration: const Duration(milliseconds: 800),
+                child: _VerticalIndicator(
+                  value: _brightness,
+                  icon: _brightnessIcon(_brightness),
+                  boost: false,
+                ),
+              ),
+            ),
+          if (_indicatorVisible && !_dragSideLeft)
+            Positioned(
+              right: 24,
+              top: (size.height - 140) / 2,
+              child: AnimatedOpacity(
+                opacity: _verticalDragging ? 1.0 : 0.0,
+                duration: const Duration(milliseconds: 800),
+                child: _VerticalIndicator(
+                  value: _volume,
+                  icon: _volumeIcon(_volume),
+                  boost: _volumeBoost,
+                ),
+              ),
             ),
           if (_scrubbing)
             Center(
@@ -399,23 +516,17 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
     );
   }
 
-  Widget _sideBar(double vol, double bri) {
-    return Container(
-      padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(
-        color: Colors.black54,
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Column(
-        children: [
-          const Icon(Icons.volume_up, color: Colors.white, size: 18),
-          Text(vol.toStringAsFixed(1), style: const TextStyle(color: Colors.white, fontSize: 11)),
-          const SizedBox(height: 8),
-          const Icon(Icons.brightness_6, color: Colors.white, size: 18),
-          Text(bri.toStringAsFixed(1), style: const TextStyle(color: Colors.white, fontSize: 11)),
-        ],
-      ),
-    );
+  IconData _brightnessIcon(double v) {
+    if (v < 0.34) return Icons.brightness_low;
+    if (v < 0.67) return Icons.brightness_medium;
+    return Icons.brightness_high;
+  }
+
+  IconData _volumeIcon(double v) {
+    final pct = (v * 100).round();
+    if (pct <= 0) return Icons.volume_off;
+    if (pct < 50) return Icons.volume_down;
+    return Icons.volume_up;
   }
 
   Widget _buildControls(BuildContext context) {
@@ -470,19 +581,27 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
                     ? () => widget.onEpisodeChange(widget.episodeIndex - 1)
                     : null,
               ),
-            IconButton(
-              icon: Icon(
-                widget.player.state.playing ? Icons.pause : Icons.play_arrow,
-                color: Colors.white,
-                size: 48,
-              ),
-              onPressed: () {
-                if (widget.player.state.playing) {
-                  widget.player.pause();
-                } else {
-                  widget.player.play();
-                }
-                setState(() {});
+            StreamBuilder<bool>(
+              stream: widget.player.stream.playing,
+              initialData: widget.player.state.playing,
+              builder: (context, snap) {
+                final playing = snap.data ?? widget.player.state.playing;
+                return IconButton(
+                  tooltip: playing ? 'Pause' : 'Play',
+                  iconSize: 48,
+                  icon: Icon(
+                    playing ? Icons.pause : Icons.play_arrow,
+                    color: Colors.white,
+                    size: 48,
+                  ),
+                  onPressed: () {
+                    if (playing) {
+                      widget.player.pause();
+                    } else {
+                      widget.player.play();
+                    }
+                  },
+                );
               },
             ),
             if (widget.episodes.isNotEmpty)
@@ -542,7 +661,7 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
                   const Spacer(),
                   IconButton(
                     icon: const Icon(Icons.fast_forward, color: Colors.white, size: 20),
-                    tooltip: 'Skip intro (+85s)',
+                    tooltip: 'Skip 85s',
                     onPressed: widget.onSkipIntro,
                   ),
                   IconButton(
@@ -615,6 +734,65 @@ class _SynthetiqControlsState extends State<SynthetiqControls> {
   String _signed(int s) {
     if (s >= 0) return '+$s';
     return '$s';
+  }
+}
+
+class _VerticalIndicator extends StatelessWidget {
+  const _VerticalIndicator({
+    required this.value,
+    required this.icon,
+    required this.boost,
+  });
+
+  final double value;
+  final IconData icon;
+  final bool boost;
+
+  @override
+  Widget build(BuildContext context) {
+    final pct = (value * 100).round().clamp(0, 150);
+    final color = boost ? Colors.orangeAccent : Colors.white;
+    return Container(
+      width: 44,
+      height: 140,
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.black54,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Icon(icon, color: color, size: 20),
+          Expanded(
+            child: Center(
+              child: Container(
+                width: 6,
+                height: 90,
+                decoration: BoxDecoration(
+                  color: Colors.white24,
+                  borderRadius: BorderRadius.circular(3),
+                ),
+                alignment: Alignment.bottomCenter,
+                child: FractionallySizedBox(
+                  heightFactor: (pct / 150.0).clamp(0.0, 1.0),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: color,
+                      borderRadius: BorderRadius.circular(3),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Text(
+            '$pct%',
+            style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w600),
+          ),
+        ],
+      ),
+    );
   }
 }
 

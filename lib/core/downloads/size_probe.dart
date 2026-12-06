@@ -56,6 +56,58 @@ int? parseSizeLabel(String? text) {
   return (value * factor).round();
 }
 
+/// Headers used for *playback* (media_kit/mpv). Separate from downloads:
+/// Referer is never defaulted to the stream URL itself.
+Map<String, String> playbackHeaders(Map<String, String> pluginHeaders, String url) {
+  final result = Map<String, String>.from(pluginHeaders);
+  // Plugin-supplied Referer/Origin presence, captured before we add defaults.
+  final pluginHadReferer = pluginHeaders.keys
+      .any((k) => k.toLowerCase() == 'referer');
+  final pluginHadOrigin = pluginHeaders.keys
+      .any((k) => k.toLowerCase() == 'origin');
+
+  result.putIfAbsent(
+    'User-Agent',
+    () => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+        '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  );
+
+  if (!pluginHadReferer &&
+      !result.keys.any((k) => k.toLowerCase() == 'referer')) {
+    final uri = Uri.tryParse(url);
+    if (uri != null && uri.host.isNotEmpty) {
+      result['Referer'] = '${uri.scheme}://${uri.host}/';
+    }
+  }
+
+  // Only send Origin when the plugin supplied it or a Referer exists.
+  final refererExists = result.keys.any((k) => k.toLowerCase() == 'referer');
+  if (pluginHadOrigin || refererExists) {
+    if (!result.keys.any((k) => k.toLowerCase() == 'origin')) {
+      String? origin;
+      if (pluginHadReferer) {
+        final ref = pluginHeaders.entries
+            .firstWhere((e) => e.key.toLowerCase() == 'referer')
+            .value;
+        final ru = Uri.tryParse(ref);
+        if (ru != null && ru.host.isNotEmpty) {
+          origin = '${ru.scheme}://${ru.host}';
+        }
+      }
+      origin ??= (Uri.tryParse(url)?.host.isNotEmpty == true)
+          ? '${Uri.parse(url).scheme}://${Uri.parse(url).host}'
+          : null;
+      if (origin != null) result['Origin'] = origin;
+    }
+  }
+  // If plugin did not supply Origin and no Referer existed originally, ensure
+  // we did not synthesize an Origin from a defaulted Referer.
+  if (!pluginHadOrigin && !pluginHadReferer) {
+    result.removeWhere((k, _) => k.toLowerCase() == 'origin');
+  }
+  return result;
+}
+
 /// Merges plugin headers with the standard Referer/Origin/User-Agent defaults.
 Map<String, String> mergedDownloadHeaders(Map<String, String> pluginHeaders, String url) {
   final result = Map<String, String>.from(pluginHeaders);

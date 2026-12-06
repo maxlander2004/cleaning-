@@ -10,7 +10,7 @@ import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
 import '../core/crash_log.dart';
-import '../core/update/update_checker.dart';
+import '../core/update/update_controller.dart';
 import 'modules_screen.dart';
 import 'widgets.dart';
 
@@ -70,6 +70,151 @@ class _ConcurrencySettingState extends State<_ConcurrencySetting> {
   }
 }
 
+class _UpdateSheet extends StatefulWidget {
+  const _UpdateSheet({required this.controller});
+  final UpdateController controller;
+
+  @override
+  State<_UpdateSheet> createState() => _UpdateSheetState();
+}
+
+class _UpdateSheetState extends State<_UpdateSheet> {
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onChanged);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onChanged);
+    super.dispose();
+  }
+
+  void _onChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _install() async {
+    final c = widget.controller;
+    final file = c.filePath;
+    if (file == null) return;
+    // permission
+    final status = await Permission.requestInstallPackages.status;
+    if (!status.isGranted) {
+      final requested = await Permission.requestInstallPackages.request();
+      if (!requested.isGranted) {
+        if (mounted) {
+          showSnack(
+            context,
+            'Android needs your permission to install updates from Vesper',
+          );
+        }
+        return;
+      }
+    }
+    final result = await OpenFile.open(
+      file,
+      type: 'application/vnd.android.package-archive',
+    );
+    if (result.type != ResultType.done && mounted) {
+      showSnack(context, 'Could not open installer: ${result.message}');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (c.state == UpdateState.checking) ...[
+              const Center(child: CircularProgressIndicator()),
+              const SizedBox(height: 8),
+              const Text('Checking…', textAlign: TextAlign.center),
+            ] else if (c.state == UpdateState.upToDate) ...[
+              const Icon(Icons.check_circle, size: 48, color: Colors.green),
+              const SizedBox(height: 8),
+              Text('You\'re on the latest version', textAlign: TextAlign.center),
+            ] else if (c.state == UpdateState.failed) ...[
+              Text(c.error ?? 'Couldn\'t check for updates. Check your connection.', textAlign: TextAlign.center),
+              const SizedBox(height: 8),
+              FilledButton(
+                onPressed: () => c.check(),
+                child: const Text('Retry'),
+              ),
+            ] else if (c.state == UpdateState.available ||
+                c.state == UpdateState.cancelled) ...[
+              Text('Update available', style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: 4),
+              Text('${c.version ?? ''}'),
+              const SizedBox(height: 8),
+              if (c.totalBytes > 0)
+                Text('${(c.totalBytes / (1024 * 1024)).toStringAsFixed(0)} MB'),
+              const SizedBox(height: 8),
+              ...c.changelog.map((e) => Text('• $e')),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Later'),
+                  ),
+                  const Spacer(),
+                  FilledButton(
+                    onPressed: () => c.download(),
+                    child: const Text('Download update'),
+                  ),
+                ],
+              ),
+            ] else if (c.state == UpdateState.downloading) ...[
+              Text('Downloading update', style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: 8),
+              LinearProgressIndicator(
+                value: c.totalBytes > 0 ? (c.bytesReceived / c.totalBytes).clamp(0.0, 1.0) : null,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                c.totalBytes > 0
+                    ? '${(c.bytesReceived / (1024 * 1024)).toStringAsFixed(1)} MB / ${(c.totalBytes / (1024 * 1024)).toStringAsFixed(1)} MB · ${(c.bytesReceived / c.totalBytes * 100).toStringAsFixed(0)}%'
+                    : '${(c.bytesReceived / (1024 * 1024)).toStringAsFixed(1)} MB downloaded',
+              ),
+              if (c.totalBytes > 0) Text('${(c.speed / (1024 * 1024)).toStringAsFixed(1)} MB/s'),
+              if (c.eta != null) Text('about ${c.eta!.inSeconds} s left'),
+              const SizedBox(height: 8),
+              TextButton(
+                onPressed: c.cancel,
+                child: const Text('Cancel'),
+              ),
+            ] else if (c.state == UpdateState.verifying) ...[
+              const Center(child: CircularProgressIndicator()),
+              const SizedBox(height: 8),
+              const Text('Verifying…', textAlign: TextAlign.center),
+            ] else if (c.state == UpdateState.ready) ...[
+              const Icon(Icons.check_circle, size: 48, color: Colors.green),
+              const SizedBox(height: 8),
+              Text('Update ${c.version ?? ''} downloaded', textAlign: TextAlign.center),
+              const SizedBox(height: 12),
+              FilledButton(
+                onPressed: _install,
+                child: const Text('Install now'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Later'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key, this.embedded = false});
 
@@ -109,100 +254,52 @@ class SettingsScreen extends StatelessWidget {
     await onSave(value);
   }
 
-  Future<void> _checkUpdate(BuildContext context) async {
-    final state = context.read<AppState>();
-    final result = await state.checkForUpdate();
+    Future<void> _checkUpdate(BuildContext context) async {
+    final controller = context.read<UpdateController>();
+    if (controller.state == UpdateState.idle ||
+        controller.state == UpdateState.upToDate ||
+        controller.state == UpdateState.failed ||
+        controller.state == UpdateState.cancelled) {
+      await controller.check();
+    }
     if (!context.mounted) return;
-    if (result is! UpdateAvailable) {
-      showSnack(context, 'No newer build published.');
-      return;
-    }
-    final info = result.info;
+    _showUpdateSheet(context, controller);
+  }
 
-    final go = await showDialog<bool>(
+  void _showUpdateSheet(BuildContext context, UpdateController controller) {
+    showModalBottomSheet<void>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text('Update to ${info.version}?'),
-        content: SingleChildScrollView(
-          child: Text(
-            info.changelog.isEmpty
-                ? 'A newer build is published.'
-                : info.changelog.map((e) => '•  $e').join('\n'),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Later'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Download'),
-          ),
-        ],
-      ),
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => _UpdateSheet(controller: controller),
     );
-    if (go != true || !context.mounted) return;
-
-    try {
-      showSnack(context, 'Downloading the update…');
-      final file = await UpdateChecker(checkUrl: state.updateUrl).download(info);
-      if (!context.mounted) return;
-      final install = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Update ready'),
-          content: Text('Downloaded ${info.version}. Install now?'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(false),
-              child: const Text('Later'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(context).pop(true),
-              child: const Text('Install'),
-            ),
-          ],
-        ),
-      );
-      if (install == true && context.mounted) {
-        // Android 8+ requires explicit permission to install APKs.
-        final status = await Permission.requestInstallPackages.status;
-        if (!status.isGranted) {
-          final requested = await Permission.requestInstallPackages.request();
-          if (!requested.isGranted) {
-            if (context.mounted) {
-              showSnack(
-                context,
-                'Allow "Install unknown apps" for Vesper in system settings, '
-                'then try again.',
-              );
-            }
-            return;
-          }
-        }
-        final result = await OpenFile.open(
-          file.path,
-          type: 'application/vnd.android.package-archive',
-        );
-        if (result.type != ResultType.done && context.mounted) {
-          showSnack(context, 'Could not open installer: ${result.message}');
-        }
-      }
-    } on Object catch (error) {
-      if (!context.mounted) return;
-      showSnack(context, error.toString());
-    }
   }
 
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
+    final update = context.watch<UpdateController>();
 
     return Scaffold(
       appBar: embedded ? null : AppBar(title: const Text('Settings')),
       body: ListView(
         children: [
+          if (update.state == UpdateState.downloading || update.state == UpdateState.ready)
+            Card(
+              child: ListTile(
+                title: Text(update.state == UpdateState.ready
+                    ? 'Update ready to install'
+                    : 'Downloading update'),
+                subtitle: update.state == UpdateState.downloading
+                    ? LinearProgressIndicator(
+                        value: update.totalBytes > 0
+                            ? (update.bytesReceived / update.totalBytes).clamp(0.0, 1.0)
+                            : null,
+                      )
+                    : null,
+                onTap: () => _showUpdateSheet(context, update),
+              ),
+            ),
           const SectionHeader('Catalogue'),
           ListTile(
             title: const Text('Module repository'),
@@ -547,8 +644,20 @@ class SettingsScreen extends StatelessWidget {
           ),
           ListTile(
             title: const Text('Check for updates'),
-            subtitle: Text('This build: ${state.appVersion}'),
-            trailing: const Icon(Icons.system_update_alt),
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('This build: ${state.appVersion}'),
+                if (update.state == UpdateState.downloading && update.totalBytes > 0)
+                  LinearProgressIndicator(
+                    value: (update.bytesReceived / update.totalBytes).clamp(0.0, 1.0),
+                  ),
+                Text('Last checked: ${update.lastCheckedLabel()}'),
+              ],
+            ),
+            trailing: update.state == UpdateState.checking
+                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.system_update_alt),
             onTap: () => _checkUpdate(context),
           ),
           const Divider(),

@@ -54,6 +54,7 @@ class AppState extends ChangeNotifier {
   List<SavedItem> library = const [];
   List<DownloadEntry> downloadList = const [];
   List<ContinueWatchingEntry> continueWatchingList = const [];
+  final Set<String> failedPlaybackHosts = <String>{};
 
   List<ContinueWatchingEntry> get continueWatching => continueWatchingList;
   Map<String, String> settings = const {};
@@ -410,20 +411,32 @@ class AppState extends ChangeNotifier {
     String? poster,
     String? payload,
     String? quality,
-  }) =>
-      downloads.enqueue(
-        DownloadRequest(
-          itemKey: '$moduleId:$itemId',
-          moduleId: moduleId,
-          title: title,
-          source: source,
-          directory: downloadDir,
-          quality: quality ?? defaultQuality,
-          wifiOnly: wifiOnly,
-          poster: poster,
-          payload: payload ?? '{}',
-        ),
-      );
+  }) async {
+    final key = '$moduleId:$itemId';
+    final existing = downloadList.where((e) => e.key == key).toList();
+    final blocking = existing.where((e) =>
+        e.status == 'queued' ||
+        e.status == 'running' ||
+        e.status == 'paused' ||
+        e.status == 'done').toList();
+    if (blocking.isNotEmpty) {
+      throw StateError('Already in your downloads');
+    }
+    await downloads.enqueue(
+      DownloadRequest(
+        itemKey: key,
+        moduleId: moduleId,
+        title: title,
+        source: source,
+        directory: downloadDir,
+        quality: quality ?? defaultQuality,
+        wifiOnly: wifiOnly,
+        poster: poster,
+        payload: payload ?? '{}',
+      ),
+    );
+    await _reloadDownloads();
+  }
 
   Future<void> deleteDownload(DownloadEntry entry) async {
     await downloads.deleteDownload(entry);
@@ -454,6 +467,13 @@ class AppState extends ChangeNotifier {
     if (id == null) return;
     await downloads.resume(id);
     await _reloadDownloads();
+  }
+
+  void markPlaybackHostFailed(String url) {
+    try {
+      failedPlaybackHosts.add(Uri.parse(url).host);
+    } catch (_) {}
+    notifyListeners();
   }
 
   Future<void> cancelDownload(DownloadEntry entry) async {
@@ -580,6 +600,22 @@ class AppState extends ChangeNotifier {
   /// Multi-select on the Downloads screen.
   bool get downloadsMultiSelect =>
       kDownloadsMultiSelect && settings['downloads.multiSelect'] != '0';
+
+  /// Playback resilience (retries, fallback, tolerant buffering).
+  bool get playerResilience =>
+      kPlayerResilience && settings['player.resilience'] != '0';
+
+  /// Update download progress UI.
+  bool get updateProgressUI =>
+      kUpdateProgressUI && settings['update.progressUI'] != '0';
+
+  /// Redesigned player controls.
+  bool get playerControlsV2 =>
+      kPlayerControlsV2 && settings['player.controlsV2'] != '0';
+
+  /// Download state badges on episode rows.
+  bool get downloadBadges =>
+      kDownloadBadges && settings['downloads.badges'] != '0';
 
   bool get advancedSearch => settings['search.advanced'] != '0';
   bool get searchSuggestions => settings['search.suggestions'] != '0';

@@ -1,6 +1,23 @@
 import '../db/app_database.dart';
 import '../format.dart';
 
+/// Builds the download key the app uses when queuing, so callers can never
+/// match a row to the wrong download.
+String downloadKey(String moduleId, String itemId) => '$moduleId:$itemId';
+
+/// Convenience for an episode: moduleId + itemId `'${item.id}:${episode.id}'`.
+String episodeDownloadKey(String moduleId, String itemId, String episodeId) =>
+    '$moduleId:$itemId:$episodeId';
+
+/// Builds a lookup map from download key to entry in one pass.
+Map<String, DownloadEntry> buildDownloadLookup(List<DownloadEntry> entries) {
+  final map = <String, DownloadEntry>{};
+  for (final e in entries) {
+    map[e.key] = e;
+  }
+  return map;
+}
+
 /// Pure presentation helpers for the downloads screen. Kept out of the widget
 /// tree so the grouping and text rules can be tested without a device.
 

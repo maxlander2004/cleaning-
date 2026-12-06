@@ -5,7 +5,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import '../core/app_state.dart';
 import '../core/module/webview_runtime.dart';
-import '../core/update/update_checker.dart';
+import '../core/update/update_controller.dart';
 import 'search_screen.dart';
 import 'downloads_screen.dart';
 import 'home_screen.dart';
@@ -32,65 +32,8 @@ class _ShellState extends State<Shell> {
   }
 
   Future<void> _checkUpdate() async {
-    final state = context.read<AppState>();
-    final result = await state.checkForUpdate();
-    final info = result is UpdateAvailable ? result.info : null;
-    if (!mounted || info == null) return;
-    await showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text('Update to ${info.version}?'),
-        content: SingleChildScrollView(
-          child: Text(
-            info.changelog.isEmpty
-                ? 'A newer build is published.'
-                : info.changelog.map((e) => '•  $e').join('\n'),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Later'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              Navigator.of(context).pop();
-              try {
-                final file = await UpdateChecker(checkUrl: state.updateUrl)
-                    .download(info);
-                if (!context.mounted) return;
-                final install = await showDialog<bool>(
-                  context: context,
-                  builder: (context) => AlertDialog(
-                    title: const Text('Update ready'),
-                    content: Text('Downloaded ${info.version}. Install now?'),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.of(context).pop(false),
-                        child: const Text('Later'),
-                      ),
-                      FilledButton(
-                        onPressed: () => Navigator.of(context).pop(true),
-                        child: const Text('Install'),
-                      ),
-                    ],
-                  ),
-                );
-                if (install == true && context.mounted) {
-                  await OpenFile.open(file.path);
-                }
-              } on Object catch (error) {
-                if (!context.mounted) return;
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text(error.toString())),
-                );
-              }
-            },
-            child: const Text('Download & install'),
-          ),
-        ],
-      ),
-    );
+    final controller = context.read<UpdateController>();
+    await controller.check();
   }
 
 
@@ -105,6 +48,7 @@ class _ShellState extends State<Shell> {
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
+    final update = context.watch<UpdateController>();
     final running = state.downloadList
         .where((d) => d.status == 'running' || d.status == 'queued')
         .length;
@@ -202,9 +146,12 @@ class _ShellState extends State<Shell> {
             selectedIcon: const Icon(Icons.download),
             label: 'Downloads',
           ),
-          const NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings),
+          NavigationDestination(
+            icon: (update.state == UpdateState.downloading ||
+                    update.state == UpdateState.ready)
+                ? Badge(child: const Icon(Icons.settings_outlined))
+                : const Icon(Icons.settings_outlined),
+            selectedIcon: const Icon(Icons.settings),
             label: 'Settings',
           ),
         ],
